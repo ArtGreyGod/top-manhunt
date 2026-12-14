@@ -65,8 +65,9 @@ class LangKeysTest {
             Matcher matcher = LANG_KEY_PATTERN.matcher(src);
             while (matcher.find()) {
                 String key = matcher.group(1);
+                // Keys ending in '.' are prefixes for dynamically built keys (covered by GuiLangCoverageTest).
                 if (!"top-manhunt:tracker".equals(key) && !"top-manhunt.ciSmokeTest".equals(key)
-                        && !"top-manhunt".equals(key)) {
+                        && !"top-manhunt".equals(key) && !key.endsWith(".")) {
                     usedKeys.add(key);
                 }
             }

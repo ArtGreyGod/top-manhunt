@@ -54,6 +54,8 @@ public final class SettingsRegistry {
         private final boolean mainHostOnly;
         private final List<String> suggestions;
         private final SettingAccessor accessor;
+        private double min = Double.NaN;
+        private double max = Double.NaN;
 
         private SettingEntry(String key, SettingType type, boolean mainHostOnly, List<String> suggestions, SettingAccessor accessor) {
             this.key = key;
@@ -77,6 +79,22 @@ public final class SettingsRegistry {
 
         public List<String> getSuggestions() {
             return suggestions;
+        }
+
+        /** Lower bound for numeric settings, or {@code NaN} when not numeric. */
+        public double getMin() {
+            return min;
+        }
+
+        /** Upper bound for numeric settings, or {@code NaN} when not numeric. */
+        public double getMax() {
+            return max;
+        }
+
+        private SettingEntry withRange(double min, double max) {
+            this.min = min;
+            this.max = max;
+            return this;
         }
 
         public String getValue(ManhuntSettings settings) {
@@ -317,7 +335,7 @@ public final class SettingsRegistry {
                 s.centerRandomMaxDistance = parsed.intValue();
                 return SetResult.ok(Integer.toString(s.centerRandomMaxDistance));
             }
-        }));
+        }).withRange(0, ManhuntSettings.MAX_COORD));
         register(new SettingEntry("center.randomMinDistance", SettingType.INTEGER, false, Collections.<String>emptyList(), new SettingAccessor() {
             @Override
             public String get(ManhuntSettings s) {
@@ -336,7 +354,7 @@ public final class SettingsRegistry {
                 s.centerRandomMinDistance = parsed.intValue();
                 return SetResult.ok(Integer.toString(s.centerRandomMinDistance));
             }
-        }));
+        }).withRange(0, ManhuntSettings.MAX_COORD));
 
         addEnum("border.type", false, SettingEnums.BorderType.class, new EnumGetter<SettingEnums.BorderType>() {
             @Override public SettingEnums.BorderType get(ManhuntSettings s) { return s.borderType; }
@@ -696,7 +714,7 @@ public final class SettingsRegistry {
                 setter.set(s, parsed.intValue());
                 return SetResult.ok(Integer.toString(parsed.intValue()));
             }
-        }));
+        }).withRange(min, max));
     }
 
     private static void addFloat(String key, final float min, final float max, final FloatGetter getter, final FloatSetter setter) {
@@ -723,7 +741,7 @@ public final class SettingsRegistry {
                 setter.set(s, parsed);
                 return SetResult.ok(Float.toString(parsed));
             }
-        }));
+        }).withRange(min, max));
     }
 
     private static <E extends Enum<E>> void addEnum(String key, boolean mainHostOnly, final Class<E> enumClass,

@@ -89,7 +89,12 @@ public class GuiSyncData {
     public List<CoHostRow> coHosts = new ArrayList<CoHostRow>();
     public List<String> presets = new ArrayList<String>();
 
+    /** Legacy plain-text feedback (kept for compatibility; prefer {@link #feedbackKey}). */
     public String feedbackText = "";
+    /** Translation key of the last action's feedback, resolved on the client (ARCH-7). */
+    public String feedbackKey = "";
+    /** Arguments for {@link #feedbackKey}; see GuiText#resolveArg for the {@code $kind:} conventions. */
+    public List<String> feedbackArgs = new ArrayList<String>();
     public boolean feedbackError = false;
 
     public String toJson() {
@@ -119,6 +124,12 @@ public class GuiSyncData {
             }
             if (data.presets == null) {
                 data.presets = new ArrayList<String>();
+            }
+            if (data.feedbackArgs == null) {
+                data.feedbackArgs = new ArrayList<String>();
+            }
+            if (data.feedbackKey == null) {
+                data.feedbackKey = "";
             }
             return data;
         } catch (JsonSyntaxException ex) {

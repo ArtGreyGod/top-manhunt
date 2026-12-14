@@ -45,14 +45,16 @@ A customizable **Minecraft 1.16.1 Fabric** Manhunt mod built around a single mod
 
 ## Controls, GUI & HUD
 
-- Press **`M`** (rebindable under *Controls -> TOP Manhunt*) or run `/manhunt gui` to open the **TOP Manhunt** control panel:
-  - **Main Host & Co-Hosts** can edit settings (while in `LOBBY`), manage teams/requests/presets, run the stronghold check, and control match flow (`Start`, `Pause`, `Resume`, `End`, `Reset`).
-  - **Viewers** see a read-only panel, can request a team (`Runner` / `Hunter`) in `LOBBY`, and can open **HUD Options**.
-- Press **HUD Options** (stored locally per player in `config/top-manhunt-client.json`) to set:
-  - HUD corner (`TOP_RIGHT` default, `TOP_LEFT`, `BOTTOM_LEFT`, `BOTTOM_RIGHT`)
-  - HUD scale (`0.5x` – `2.0x`)
-  - Individual visibility toggles (constrained by host-side `hud.allow*` rules)
-- **Toggle Spectator Camera Mode** keybind (unbound by default, or `/manhunt spectate locked|free`) switches between locked runner-following and free camera when `spectator.allowSecondaryMode` is `true`.
+- Press **`M`** (rebindable under *Controls -> TOP Manhunt*) or run `/manhunt gui` to open the **TOP Manhunt** control panel. It has six tabs: **Teams**, **Rules**, **Tracking & HUD**, **World**, **Presets** and **Hosts**.
+  - **Main host & co-hosts** can edit settings (in the lobby), assign teams, accept join requests, manage presets and co-hosts, run the stronghold check, and control the match (**Start match**, **Pause/Resume**, **End match**, **Reset**). Destructive buttons ask you to click again to confirm.
+  - **Everyone else** sees a read-only view and can ask to join a team (**Ask to run** / **Ask to hunt**) while in the lobby.
+  - Hover over any setting to see what it does, its allowed range, and the matching `/manhunt settings set` key. Settings that only matter for another option (e.g. `Center X` with a *Fixed* center) are hidden until they apply.
+- Press **HUD layout** to adjust your own HUD (saved per player in `config/top-manhunt-client.json`). Changes show live on screen:
+  - Position: top right (default), top left, bottom left or bottom right
+  - Size: `0.5×` – `2.0×`
+  - Which elements to show (anything the host has turned off for everyone is greyed out)
+- The **HUD** shows the match timer and state, a tracking compass with distance and dimension, each runner's lives as hearts, and the team lists. Pause, countdown, head-start, time-limit and outside-border alerts appear as banners at the top of the screen (below any boss bar). In the top-right position the panel moves down out of the way of potion effect icons.
+- **Switch spectator camera** keybind (unbound by default, or `/manhunt spectate locked|free`) switches between locked runner-following and free camera when `spectator.allowSecondaryMode` is `true`.
 
 ### Starter Presets
 

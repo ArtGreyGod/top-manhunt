@@ -35,6 +35,8 @@ public class HudSyncData {
     public int phaseRemainingTicks = 0;
     public int resumeCountdownTicks = 0;
     public String pauseReason = "";
+    /** RUNNERS_WIN / HUNTERS_WIN / NO_WINNER once the match has ENDED, otherwise empty. */
+    public String winOutcome = "";
     public boolean timeLimitEnabled = false;
     public int timeLimitMinutes = 90;
 

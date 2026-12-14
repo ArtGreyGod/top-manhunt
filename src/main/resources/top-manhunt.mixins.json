@@ -17,7 +17,9 @@
     "ServerPlayerEntityMixin",
     "ServerPlayNetworkHandlerMixin"
   ],
-  "client": [],
+  "client": [
+    "BossBarHudAccessor"
+  ],
   "injectors": {
     "defaultRequire": 1
   }

@@ -142,6 +142,7 @@ public final class SyncPacketBuilder {
         data.phaseRemainingTicks = sm.getPhaseRemainingTicks();
         data.resumeCountdownTicks = sm.getResumeCountdownTicks();
         data.pauseReason = sm.getPauseReason();
+        data.winOutcome = (state == MatchState.ENDED && rt.getWinOutcome() != null) ? rt.getWinOutcome().name() : "";
         data.timeLimitEnabled = settings.timeLimitEnabled;
         data.timeLimitMinutes = settings.timeLimitMinutes;
 
@@ -226,7 +227,8 @@ public final class SyncPacketBuilder {
             MinecraftServer server,
             ManhuntManager manager,
             ServerPlayerEntity recipient,
-            String feedbackText,
+            String feedbackKey,
+            List<String> feedbackArgs,
             boolean feedbackError
     ) {
         GuiSyncData data = new GuiSyncData();
@@ -364,7 +366,10 @@ public final class SyncPacketBuilder {
             TopManhuntMod.LOGGER.warn("Failed to list presets for GUI sync", ex);
         }
 
-        data.feedbackText = feedbackText == null ? "" : feedbackText;
+        data.feedbackKey = feedbackKey == null ? "" : feedbackKey;
+        if (feedbackArgs != null) {
+            data.feedbackArgs.addAll(feedbackArgs);
+        }
         data.feedbackError = feedbackError;
         return data;
     }

@@ -489,7 +489,7 @@ public final class ManhuntCommands {
             return 0;
         }
         ServerPlayerEntity player = source.getPlayer();
-        ManhuntPackets.sendGuiSync(player, SyncPacketBuilder.buildGuiSync(source.getMinecraftServer(), manager, player, "", false), true);
+        ManhuntPackets.sendGuiSync(player, SyncPacketBuilder.buildGuiSync(source.getMinecraftServer(), manager, player, "", null, false), true);
         return 1;
     }
 
