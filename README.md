@@ -1,6 +1,6 @@
 # TOP Manhunt
 
-A customizable **Minecraft 1.16.1 Fabric** Manhunt mod built around a single mod JAR for the host/server and every client.
+A Manhunt mod for **Minecraft 1.16.1 (Fabric)**. Runners try to beat the Ender Dragon while hunters track them down with a compass. The same jar goes on the host or server and on every player's game.
 
 <p align="center">
   <img src="docs/screenshots/control-panel-teams.png" alt="TOP Manhunt control panel, Teams tab" width="49%">
@@ -11,7 +11,7 @@ A customizable **Minecraft 1.16.1 Fabric** Manhunt mod built around a single mod
 
 - **Minecraft:** `1.16.1`
 - **Mod Loader:** Fabric Loader (`>= 0.11.0`, tested on `0.20.1`)
-- **Required Dependency:** Fabric API (`0.18.0+build.387-1.16.1`)
+- **Fabric API:** `0.18.0+build.387-1.16.1`
 - **Java:** Java 8 or newer (compiled to Java 8 bytecode)
 
 ---
@@ -23,7 +23,7 @@ A customizable **Minecraft 1.16.1 Fabric** Manhunt mod built around a single mod
 3. Place **both** into the `mods/` folder on the host/server **and every friend's client**:
    - `fabric-api-0.18.0+build.387-1.16.1.jar`
    - `top-manhunt-0.2.0.jar`
-4. Every joining client automatically performs a version handshake and must match the server's TOP Manhunt version.
+4. When someone joins, the mod checks their TOP Manhunt version. Anyone without the mod, or on a different version, is turned away with a message saying which version to install.
 
 ---
 
@@ -70,7 +70,7 @@ Use this when you want the server running without anyone playing on the host PC,
 2. Edit `config/top-manhunt/server.json`:
    - `mainHost`: Minecraft username of the Main Host (if left blank, op level `4` acts as fallback).
    - `handshakeTimeoutSeconds`: seconds before unverified clients are disconnected (default `5`).
-3. Vanilla operators (level `>= 2`) automatically start as **Co-Hosts** with default permissions unless customized or removed by the Main Host.
+3. Server operators (op level 2 or higher) start as **Co-Hosts** with every co-host permission. The Main Host can change or remove them.
 4. To let friends in, either run Tailscale on the server machine and share it as in Option 1 (friends connect to `<server Tailscale IP>:25565`), or forward TCP port `25565` on your router.
 
 > **Note on Aternos:** Aternos only accepts mods published on CurseForge/Modrinth, so it can't run this friends-only build. Use Open to LAN over Tailscale or your own dedicated Fabric server instead.
@@ -102,12 +102,13 @@ Use this when you want the server running without anyone playing on the host PC,
 
 ### Starter Presets
 
-On first server/world boot, 3 starter presets are seeded into `config/top-manhunt/presets/`:
-- `Casual 3 Lives` — 3 runner lives, 30s head start, `SOFT` 10k border, spin cross-dimension compass, auto-pause on runner disconnect.
-- `Sweaty 1 Life` — 1 runner life, 15s head start, `MANUAL` compass with `LAST_PORTAL`, `HARD` 10k border, runner lives hidden from hunters, disconnect penalty enabled.
-- `Classic Unlimited` — 3 runner lives, 30s head start, border `OFF`, world spawn center, distance readout hidden.
+The first time the mod starts, it creates three starter presets in `config/top-manhunt/presets/`. It only does this if the folder doesn't exist yet, so presets you delete stay deleted.
 
-Custom presets saved via GUI or `/manhunt preset save <name>` are shared across all worlds on that server/client.
+- `Casual 3 Lives`: 3 runner lives, 30s head start, `SOFT` 10k border, spinning compass in other dimensions, auto-pause when a runner disconnects.
+- `Sweaty 1 Life`: 1 runner life, 15s head start, `MANUAL` compass with `LAST_PORTAL`, `HARD` 10k border, runner lives hidden from hunters, disconnect penalty on.
+- `Classic Unlimited`: 3 runner lives, 30s head start, border `OFF`, world spawn center, distance readout hidden.
+
+Presets you save (in the **Presets** tab or with `/manhunt preset save <name>`) live on the machine running the server, so every world on it can use them.
 
 ---
 
@@ -138,11 +139,13 @@ Custom presets saved via GUI or `/manhunt preset save <name>` are shared across 
 
 ## Compatibility Notes
 
-- **Plain Fabric (Open to LAN or dedicated server):** Target primary setup (`fabricloader >= 0.11.0`, `fabric-api 0.18.0+build.387-1.16.1`).
+- **Plain Fabric (Open to LAN or dedicated server):** the main target. Requires Fabric Loader `>= 0.11.0` and Fabric API `0.18.0+build.387-1.16.1`.
 - **SpeedrunPack Mods (`lithium`, `starlight`, `krypton`, `voyager`):**
-  - TOP Manhunt uses zero `@Overwrite` mixins.
-  - All server hooks use targeted `@Inject` callbacks (`ServerPlayerEntity`, `LivingEntity`, `PlayerEntity`, `PlayerManager`, `ScreenHandler`, `HungerManager`, `EnderDragonEntity`, `EnderDragonFight`, `CompassItem`, `ServerPlayNetworkHandler`) plus a single `WorldBorder#addListener` `@Redirect` inside `MinecraftServer#createWorlds` to decouple Overworld/Nether/End borders, avoiding invasive full-method replacements (inferred low conflict risk with performance/networking mods; playtest together alongside SpeedrunPack before events).
-- **SpeedRunIGT:** The HUD panel defaults to `TOP_RIGHT` (`clientConfig.hudCorner`) so top-left speedrun timers remain unobstructed.
+  - TOP Manhunt doesn't use `@Overwrite`, so it never replaces a whole vanilla method.
+  - Server hooks are targeted `@Inject` callbacks in `ServerPlayerEntity`, `LivingEntity`, `PlayerEntity`, `PlayerManager`, `ScreenHandler`, `HungerManager`, `EnderDragonEntity`, `EnderDragonFight`, `CompassItem` and `ServerPlayNetworkHandler`. There is also one `@Redirect` of `WorldBorder#addListener` inside `MinecraftServer#createWorlds`, which lets the Overworld, Nether and End have separate borders.
+  - Two accessor mixins read private fields: `HungerManager` (server, used when resetting players) and `BossBarHud` (client only, keeps HUD banners below boss bars).
+  - Conflicts with these performance and networking mods should be unlikely, but they haven't been tested together. Do a test run with SpeedrunPack before an event.
+- **SpeedRunIGT:** the HUD panel defaults to the top-right corner (`hudCorner: TOP_RIGHT` in `config/top-manhunt-client.json`) so it doesn't cover a timer in the top left.
 
 ---
 
@@ -157,4 +160,4 @@ mkdir -p run && printf 'eula=true\n' > run/eula.txt
 ./gradlew runServer -Dtop-manhunt.ciSmokeTest=true
 ```
 
-GitHub Actions builds the mod JAR and executes both JUnit tests and the dedicated-server smoke test on `ubuntu-latest` and `windows-latest` on every push to `main`. Tagged commits (`v*`) attach the built JAR to a GitHub Release.
+GitHub Actions builds the jar and runs the JUnit tests and the dedicated-server smoke test on `ubuntu-latest` and `windows-latest` for every push to `main`. Pushing a `v*` tag also publishes a GitHub Release with the jar attached.
