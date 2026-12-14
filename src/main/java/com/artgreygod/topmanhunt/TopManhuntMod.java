@@ -61,7 +61,7 @@ import java.util.UUID;
 
 public class TopManhuntMod implements ModInitializer {
     public static final String MOD_ID = "top-manhunt";
-    public static final int PROTOCOL_VERSION = 1;
+    public static final int PROTOCOL_VERSION = 2;
     public static final Logger LOGGER = LogManager.getLogger(MOD_ID);
 
     private static final String SMOKE_TEST_PROPERTY = "top-manhunt.ciSmokeTest";
@@ -77,7 +77,7 @@ public class TopManhuntMod implements ModInitializer {
         if (container.isPresent()) {
             return container.get().getMetadata().getVersion().getFriendlyString();
         }
-        return "0.1.0";
+        return "0.2.0";
     }
 
     @Override
