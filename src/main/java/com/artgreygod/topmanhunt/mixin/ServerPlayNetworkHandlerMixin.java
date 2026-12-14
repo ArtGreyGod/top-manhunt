@@ -1,6 +1,7 @@
 package com.artgreygod.topmanhunt.mixin;
 
 import com.artgreygod.topmanhunt.server.ManhuntManager;
+import net.minecraft.entity.Entity;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.packet.c2s.play.ChatMessageC2SPacket;
 import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
@@ -8,6 +9,8 @@ import net.minecraft.network.packet.c2s.play.PlayerInputC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.network.packet.c2s.play.SpectatorTeleportC2SPacket;
+import net.minecraft.network.packet.c2s.play.VehicleMoveC2SPacket;
+import net.minecraft.network.packet.s2c.play.VehicleMoveS2CPacket;
 import net.minecraft.server.network.ServerPlayNetworkHandler;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
@@ -64,6 +67,30 @@ public abstract class ServerPlayNetworkHandlerMixin {
             float yaw = packet.getYaw(this.player.yaw);
             float pitch = packet.getPitch(this.player.pitch);
             ((ServerPlayNetworkHandler) (Object) this).requestTeleport(locked[0], locked[1], locked[2], yaw, pitch);
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "onVehicleMove", at = @At("HEAD"), cancellable = true)
+    private void topmanhunt$onVehicleMove(VehicleMoveC2SPacket packet, CallbackInfo ci) {
+        if (this.player == null || !this.player.server.isOnThread()) {
+            return;
+        }
+        ManhuntManager manager = ManhuntManager.get(this.player.server);
+        if (manager == null || !manager.shouldFreezePlayer(this.player)) {
+            return;
+        }
+        Entity vehicle = this.player.getRootVehicle();
+        if (vehicle == this.player) {
+            return;
+        }
+        double dx = packet.getX() - vehicle.getX();
+        double dy = packet.getY() - vehicle.getY();
+        double dz = packet.getZ() - vehicle.getZ();
+        if ((dx * dx + dy * dy + dz * dz) > 0.0025) {
+            // Boats and horses are steered client-side; reject the move and snap the rider's
+            // view of the vehicle back to where the server is holding it.
+            ((ServerPlayNetworkHandler) (Object) this).sendPacket(new VehicleMoveS2CPacket(vehicle));
             ci.cancel();
         }
     }

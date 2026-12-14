@@ -24,6 +24,10 @@ import com.artgreygod.topmanhunt.net.ManhuntPackets;
 import com.mojang.authlib.GameProfile;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.entity.Entity;
+import java.util.HashSet;
+import java.util.Set;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.network.packet.s2c.play.VehicleMoveS2CPacket;
 import net.minecraft.entity.boss.dragon.EnderDragonEntity;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.effect.StatusEffectInstance;
@@ -160,6 +164,8 @@ public class ManhuntManager {
     private final WorldBorderManager worldBorderManager = new WorldBorderManager();
     private final Map<UUID, Long> pendingResetConfirmations = new HashMap<UUID, Long>();
     private final Map<UUID, LockedPos> freezePositions = new HashMap<UUID, LockedPos>();
+    /** Locked positions of vehicles (keyed by vehicle UUID) ridden by frozen players. */
+    private final Map<UUID, double[]> frozenVehiclePositions = new HashMap<UUID, double[]>();
     private final Map<UUID, DeathLocation> lastDeathLocations = new HashMap<UUID, DeathLocation>();
     private final Random random = new Random();
     private BlockPos matchSpawnPos;
@@ -510,12 +516,17 @@ public class ManhuntManager {
     }
 
     private void enforceFrozenPlayers() {
+        Set<UUID> heldVehicles = new HashSet<UUID>();
         for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
             UUID uuid = player.getUuid();
             if (handshakeManager.isPending(uuid)) {
                 continue;
             }
             if (!shouldFreezeNonHandshakePlayer(player)) {
+                continue;
+            }
+            if (player.hasVehicle()) {
+                holdVehicle(player, heldVehicles);
                 continue;
             }
             LockedPos pos = getOrCaptureFreezePos(player);
@@ -534,6 +545,31 @@ public class ManhuntManager {
                 pos.lastTeleportTick = serverTick;
                 player.networkHandler.requestTeleport(pos.x, pos.y, pos.z, player.yaw, player.pitch);
             }
+        }
+        frozenVehiclePositions.keySet().retainAll(heldVehicles);
+    }
+
+    /**
+     * Keeps a frozen player's vehicle (boat, horse, minecart, pig, strider...) where it was when the
+     * freeze began. Client-steered vehicles are also rejected in ServerPlayNetworkHandlerMixin; this
+     * covers server-simulated ones like minecarts and any drift.
+     */
+    private void holdVehicle(ServerPlayerEntity player, Set<UUID> heldVehicles) {
+        Entity vehicle = player.getRootVehicle();
+        UUID id = vehicle.getUuid();
+        heldVehicles.add(id);
+        double[] lock = frozenVehiclePositions.get(id);
+        if (lock == null) {
+            lock = new double[]{vehicle.getX(), vehicle.getY(), vehicle.getZ()};
+            frozenVehiclePositions.put(id, lock);
+        }
+        vehicle.setVelocity(Vec3d.ZERO);
+        double dx = vehicle.getX() - lock[0];
+        double dy = vehicle.getY() - lock[1];
+        double dz = vehicle.getZ() - lock[2];
+        if ((dx * dx + dy * dy + dz * dz) > 0.0025) {
+            vehicle.refreshPositionAndAngles(lock[0], lock[1], lock[2], vehicle.yaw, vehicle.pitch);
+            player.networkHandler.sendPacket(new VehicleMoveS2CPacket(vehicle));
         }
     }
 
