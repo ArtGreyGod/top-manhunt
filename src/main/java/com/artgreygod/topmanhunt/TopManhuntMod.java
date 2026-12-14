@@ -13,6 +13,7 @@ import com.artgreygod.topmanhunt.net.ManhuntPackets;
 import com.artgreygod.topmanhunt.server.CompassManager;
 import com.artgreygod.topmanhunt.server.ManhuntManager;
 import com.artgreygod.topmanhunt.server.ScoreboardTeamSync;
+import com.artgreygod.topmanhunt.server.WorldBorderManager;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -404,6 +405,100 @@ public class TopManhuntMod implements ModInitializer {
                 throw new IllegalStateException("LAST_PORTAL NBT mismatch");
             }
             compassData.clearForReset();
+
+            // M5 smoke: border check command, stronghold start-blocking, HARD border decoupling & Nether World$1 scaling
+            server.getCommandManager().execute(consoleSource, "/manhunt border check");
+
+            SettingsRegistry.set(manager.getSettings(), "center.mode", "FIXED");
+            SettingsRegistry.set(manager.getSettings(), "center.x", "100000");
+            SettingsRegistry.set(manager.getSettings(), "center.z", "100000");
+            SettingsRegistry.set(manager.getSettings(), "border.type", "HARD");
+            SettingsRegistry.set(manager.getSettings(), "border.size", "10000");
+            SettingsRegistry.set(manager.getSettings(), "border.allowStartWithoutStronghold", "false");
+            if (manager.startMatchDetailed().isOk()) {
+                throw new IllegalStateException("Expected match start at 100k/100k to be blocked by stronghold check");
+            }
+
+            SettingsRegistry.set(manager.getSettings(), "start.countdownSeconds", "0");
+            SettingsRegistry.set(manager.getSettings(), "start.headStartSeconds", "0");
+            SettingsRegistry.set(manager.getSettings(), "border.allowStartWithoutStronghold", "true");
+            if (!manager.startMatchDetailed().isOk()) {
+                throw new IllegalStateException("Expected match start to succeed with border.allowStartWithoutStronghold=true");
+            }
+            if (manager.getSettings().borderAllowStartWithoutStronghold) {
+                throw new IllegalStateException("Expected border.allowStartWithoutStronghold to reset to false after start");
+            }
+            manager.resetMatch();
+
+            SettingsRegistry.set(manager.getSettings(), "center.x", "8000");
+            SettingsRegistry.set(manager.getSettings(), "center.z", "-4000");
+            SettingsRegistry.set(manager.getSettings(), "border.nether.mode", "DIVIDE_BY_8");
+            SettingsRegistry.set(manager.getSettings(), "border.allowStartWithoutStronghold", "true");
+            if (!manager.startMatchDetailed().isOk()) {
+                throw new IllegalStateException("Expected match start at (8000, -4000) to succeed");
+            }
+
+            net.minecraft.world.border.WorldBorder owBorder = server.getOverworld().getWorldBorder();
+            net.minecraft.server.world.ServerWorld netherWorld = server.getWorld(World.NETHER);
+            net.minecraft.server.world.ServerWorld endWorld = server.getWorld(World.END);
+            if (netherWorld == null || endWorld == null) {
+                throw new IllegalStateException("Expected Nether and End worlds to be initialized");
+            }
+            if (Math.abs(owBorder.getCenterX() - 8000.0) > 0.01
+                    || Math.abs(owBorder.getCenterZ() - (-4000.0)) > 0.01
+                    || Math.abs(owBorder.getSize() - 10000.0) > 0.01) {
+                throw new IllegalStateException("Overworld HARD border mismatch: "
+                        + owBorder.getCenterX() + "," + owBorder.getCenterZ() + " size " + owBorder.getSize());
+            }
+
+            net.minecraft.world.border.WorldBorder netherBorder = netherWorld.getWorldBorder();
+            if (Math.abs(netherBorder.getCenterX() - 1000.0) > 0.01
+                    || Math.abs(netherBorder.getCenterZ() - (-500.0)) > 0.01
+                    || Math.abs(netherBorder.getSize() - 1250.0) > 0.01) {
+                throw new IllegalStateException("Nether DIVIDE_BY_8 HARD border mismatch: "
+                        + netherBorder.getCenterX() + "," + netherBorder.getCenterZ() + " size " + netherBorder.getSize());
+            }
+
+            net.minecraft.world.border.WorldBorder netherPacketBorder = WorldBorderManager.buildPacketBorder(netherWorld);
+            if (Math.abs(netherPacketBorder.getCenterX() - 8000.0) > 0.01
+                    || Math.abs(netherPacketBorder.getCenterZ() - (-4000.0)) > 0.01
+                    || Math.abs(netherPacketBorder.getSize() - 1250.0) > 0.01) {
+                throw new IllegalStateException("Nether packet border scaling mismatch");
+            }
+
+            if (Math.abs(endWorld.getWorldBorder().getSize() - 60000000.0) > 1.0) {
+                throw new IllegalStateException("End border must remain unconstrained (60M)");
+            }
+            manager.resetMatch();
+
+            if (Math.abs(owBorder.getSize() - 60000000.0) > 1.0
+                    || Math.abs(netherBorder.getSize() - 60000000.0) > 1.0
+                    || Math.abs(endWorld.getWorldBorder().getSize() - 60000000.0) > 1.0) {
+                throw new IllegalStateException("Vanilla borders were not restored on resetMatch");
+            }
+
+            SettingsRegistry.set(manager.getSettings(), "border.nether.mode", "SAME_AS_OVERWORLD");
+            SettingsRegistry.set(manager.getSettings(), "border.allowStartWithoutStronghold", "true");
+            if (!manager.startMatchDetailed().isOk()) {
+                throw new IllegalStateException("Expected match start for SAME_AS_OVERWORLD check to succeed");
+            }
+            if (Math.abs(netherBorder.getCenterX() - 1000.0) > 0.01
+                    || Math.abs(netherBorder.getCenterZ() - (-500.0)) > 0.01
+                    || Math.abs(netherBorder.getSize() - 10000.0) > 0.01) {
+                throw new IllegalStateException("Nether SAME_AS_OVERWORLD border mismatch: "
+                        + netherBorder.getCenterX() + "," + netherBorder.getCenterZ() + " size " + netherBorder.getSize());
+            }
+            manager.resetMatch();
+
+            SettingsRegistry.set(manager.getSettings(), "center.mode", "WORLD_SPAWN");
+            SettingsRegistry.set(manager.getSettings(), "center.x", "0");
+            SettingsRegistry.set(manager.getSettings(), "center.z", "0");
+            SettingsRegistry.set(manager.getSettings(), "border.type", "SOFT");
+            SettingsRegistry.set(manager.getSettings(), "border.size", "10000");
+            SettingsRegistry.set(manager.getSettings(), "border.nether.mode", "DIVIDE_BY_8");
+            SettingsRegistry.set(manager.getSettings(), "border.allowStartWithoutStronghold", "false");
+            SettingsRegistry.set(manager.getSettings(), "start.countdownSeconds", "10");
+            SettingsRegistry.set(manager.getSettings(), "start.headStartSeconds", "30");
 
             manager.getTeams().setTeam(runnerId, "SmokeRunner", ManhuntTeam.SPECTATOR);
             manager.getTeams().setTeam(hunterId, "SmokeHunter", ManhuntTeam.SPECTATOR);

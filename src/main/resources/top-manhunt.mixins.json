@@ -10,6 +10,7 @@
     "HungerManagerAccessor",
     "HungerManagerMixin",
     "LivingEntityMixin",
+    "MinecraftServerMixin",
     "PlayerEntityMixin",
     "PlayerManagerMixin",
     "ScreenHandlerMixin",

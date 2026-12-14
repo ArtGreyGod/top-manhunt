@@ -4,6 +4,7 @@ import com.artgreygod.topmanhunt.TopManhuntMod;
 import com.artgreygod.topmanhunt.config.ManhuntSettings;
 import com.artgreygod.topmanhunt.config.SettingEnums;
 import com.artgreygod.topmanhunt.config.SettingsRegistry;
+import com.artgreygod.topmanhunt.core.BorderMath;
 import com.artgreygod.topmanhunt.core.CoHostPermissions;
 import com.artgreygod.topmanhunt.core.HostPermission;
 import com.artgreygod.topmanhunt.core.ManhuntTeam;
@@ -528,6 +529,13 @@ public final class ManhuntCommands {
                 settings.borderType.name(),
                 Integer.valueOf(settings.borderSize)
         ), false);
+        if (sm.getState().isActiveMatch() && manager.getRuntimeData().hasActiveCenter()) {
+            source.sendFeedback(new TranslatableText(
+                    "top-manhunt.command.status.active_center",
+                    Integer.valueOf(manager.getRuntimeData().getActiveCenterX()),
+                    Integer.valueOf(manager.getRuntimeData().getActiveCenterZ())
+            ).formatted(Formatting.AQUA), false);
+        }
         if (sm.getState() == MatchState.PAUSED) {
             String reason = sm.getPauseReason().isEmpty() ? "Paused" : sm.getPauseReason();
             source.sendFeedback(new TranslatableText("top-manhunt.command.status.paused", reason)
@@ -558,8 +566,11 @@ public final class ManhuntCommands {
             source.sendError(new TranslatableText("top-manhunt.error.need_runner_and_hunter"));
             return 0;
         }
-        if (!manager.startMatch()) {
-            source.sendError(new TranslatableText("top-manhunt.error.cannot_start"));
+        ManhuntManager.StartMatchResult result = manager.startMatchDetailed();
+        if (!result.isOk()) {
+            source.sendError(result.getErrorMessage() != null
+                    ? result.getErrorMessage()
+                    : new TranslatableText("top-manhunt.error.cannot_start"));
             return 0;
         }
         source.sendFeedback(new TranslatableText("top-manhunt.command.start.success",
@@ -1008,6 +1019,15 @@ public final class ManhuntCommands {
         }
         manager.saveWorldData();
         source.sendFeedback(new TranslatableText("top-manhunt.command.settings.set.success", key, result.getValueOrError()), true);
+        if (key.startsWith("center.") || key.startsWith("border.")) {
+            if (manager.getSettings().borderType == SettingEnums.BorderType.OFF) {
+                manager.getWorldBorderManager().restoreVanillaBorders(source.getMinecraftServer());
+            }
+            BorderMath.StrongholdCheckResult check = manager.getWorldBorderManager().checkCurrentSetup(source.getMinecraftServer(), manager);
+            if (check.isWarning()) {
+                sendStrongholdCheckFeedback(source, check, manager.getSettings(), false);
+            }
+        }
         return 1;
     }
 
@@ -1069,7 +1089,14 @@ public final class ManhuntCommands {
             ManhuntSettings loaded = manager.getPresetManager().load(name);
             manager.getWorldData().setSettings(loaded);
             manager.syncScoreboardRulesAndTeams();
+            if (loaded.borderType == SettingEnums.BorderType.OFF) {
+                manager.getWorldBorderManager().restoreVanillaBorders(source.getMinecraftServer());
+            }
             source.sendFeedback(new TranslatableText("top-manhunt.command.preset.load.success", name.trim()), true);
+            BorderMath.StrongholdCheckResult check = manager.getWorldBorderManager().checkCurrentSetup(source.getMinecraftServer(), manager);
+            if (check.isWarning()) {
+                sendStrongholdCheckFeedback(source, check, loaded, false);
+            }
             return 1;
         } catch (IllegalArgumentException ex) {
             source.sendError(new LiteralText(ex.getMessage()));
@@ -1117,16 +1144,75 @@ public final class ManhuntCommands {
             return 0;
         }
         ManhuntSettings s = manager.getSettings();
+        BorderMath.StrongholdCheckResult check = manager.getWorldBorderManager().checkCurrentSetup(source.getMinecraftServer(), manager);
+        int displayX = (manager.getStateMachine().getState().isActiveMatch() && manager.getRuntimeData().hasActiveCenter())
+                ? manager.getRuntimeData().getActiveCenterX()
+                : (s.centerMode == SettingEnums.CenterMode.FIXED ? s.centerX : check.getCheckedCenterX());
+        int displayZ = (manager.getStateMachine().getState().isActiveMatch() && manager.getRuntimeData().hasActiveCenter())
+                ? manager.getRuntimeData().getActiveCenterZ()
+                : (s.centerMode == SettingEnums.CenterMode.FIXED ? s.centerZ : check.getCheckedCenterZ());
+        BorderMath.DimensionBorder owBorder = BorderMath.forDimension("minecraft:overworld", displayX, displayZ, s);
+        BorderMath.DimensionBorder netherBorder = BorderMath.forDimension("minecraft:the_nether", displayX, displayZ, s);
+        String owSizeStr = owBorder.isEnabled() ? Integer.toString((int) Math.round(owBorder.getSize())) : "OFF";
+        String netherSizeStr = netherBorder.isEnabled() ? Integer.toString((int) Math.round(netherBorder.getSize())) : "OFF";
+
         source.sendFeedback(new TranslatableText(
                 "top-manhunt.command.border.check.summary",
                 s.centerMode.name(),
-                Integer.valueOf(s.centerX),
-                Integer.valueOf(s.centerZ),
+                Integer.valueOf(displayX),
+                Integer.valueOf(displayZ),
                 s.borderType.name(),
-                Integer.valueOf(s.borderSize),
-                s.borderNetherMode.name()
+                owSizeStr,
+                s.borderNetherMode.name(),
+                netherSizeStr
         ), false);
+        sendStrongholdCheckFeedback(source, check, s, true);
         return 1;
+    }
+
+    private static void sendStrongholdCheckFeedback(
+            ServerCommandSource source,
+            BorderMath.StrongholdCheckResult check,
+            ManhuntSettings settings,
+            boolean includeCoords
+    ) {
+        if (check == null) {
+            return;
+        }
+        int dist = check.isStrongholdFound() ? (int) Math.round(check.getDistanceFromCenter()) : -1;
+        String shX = includeCoords && check.isStrongholdFound() ? Integer.toString(check.getStrongholdX()) : "?";
+        String shZ = includeCoords && check.isStrongholdFound() ? Integer.toString(check.getStrongholdZ()) : "?";
+        switch (check.getStatus()) {
+            case OK:
+                source.sendFeedback(new TranslatableText(
+                        "top-manhunt.border.stronghold.ok",
+                        shX, shZ, Integer.valueOf(dist), Integer.valueOf(settings.borderStrongholdMargin)
+                ).formatted(Formatting.GREEN), false);
+                break;
+            case WARNING_OUTSIDE_BORDER:
+                source.sendFeedback(new TranslatableText(
+                        "top-manhunt.border.stronghold.warn_outside",
+                        shX, shZ, Integer.valueOf(dist), Integer.valueOf(settings.borderSize / 2)
+                ).formatted(Formatting.RED), false);
+                break;
+            case WARNING_NO_STRONGHOLD_IN_WORLD:
+                source.sendFeedback(new TranslatableText("top-manhunt.border.stronghold.warn_none")
+                        .formatted(Formatting.RED), false);
+                break;
+            case WARNING_TOO_FAR_OFF_BORDER:
+                source.sendFeedback(new TranslatableText(
+                        "top-manhunt.border.stronghold.warn_far_off",
+                        shX, shZ, Integer.valueOf(dist)
+                ).formatted(Formatting.YELLOW), false);
+                break;
+            case RANDOM_DEFERRED:
+                source.sendFeedback(new TranslatableText(
+                        "top-manhunt.border.stronghold.random_ok",
+                        Integer.valueOf(settings.centerRandomMinDistance),
+                        Integer.valueOf(settings.centerRandomMaxDistance)
+                ).formatted(Formatting.GREEN), false);
+                break;
+        }
     }
 
     private static int executeSpectate(ServerCommandSource source, String modeRaw) throws CommandSyntaxException {

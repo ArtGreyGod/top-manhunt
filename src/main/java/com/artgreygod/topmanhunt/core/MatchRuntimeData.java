@@ -52,6 +52,13 @@ public class MatchRuntimeData {
     private WinOutcome winOutcome = null;
     private WinReason winReason = WinReason.NONE;
     private Boolean savedDoDaylightCycle = null;
+    private boolean hasActiveCenter = false;
+    private int activeCenterX = 0;
+    private int activeCenterZ = 0;
+    private boolean hasMatchSpawn = false;
+    private int matchSpawnX = 0;
+    private int matchSpawnY = 64;
+    private int matchSpawnZ = 0;
     private final Map<UUID, SettingEnums.SpectatorMode> spectatorModeOverrides = new LinkedHashMap<UUID, SettingEnums.SpectatorMode>();
     private final Map<UUID, Integer> invulnerabilityRemainingTicks = new HashMap<UUID, Integer>();
 
@@ -160,6 +167,47 @@ public class MatchRuntimeData {
         this.savedDoDaylightCycle = savedDoDaylightCycle;
     }
 
+    public boolean hasActiveCenter() {
+        return hasActiveCenter;
+    }
+
+    public int getActiveCenterX() {
+        return activeCenterX;
+    }
+
+    public int getActiveCenterZ() {
+        return activeCenterZ;
+    }
+
+    public void setActiveCenter(int activeCenterX, int activeCenterZ) {
+        this.hasActiveCenter = true;
+        this.activeCenterX = activeCenterX;
+        this.activeCenterZ = activeCenterZ;
+    }
+
+    public boolean hasMatchSpawn() {
+        return hasMatchSpawn;
+    }
+
+    public int getMatchSpawnX() {
+        return matchSpawnX;
+    }
+
+    public int getMatchSpawnY() {
+        return matchSpawnY;
+    }
+
+    public int getMatchSpawnZ() {
+        return matchSpawnZ;
+    }
+
+    public void setMatchSpawn(int matchSpawnX, int matchSpawnY, int matchSpawnZ) {
+        this.hasMatchSpawn = true;
+        this.matchSpawnX = matchSpawnX;
+        this.matchSpawnY = matchSpawnY;
+        this.matchSpawnZ = matchSpawnZ;
+    }
+
     public boolean isTimeLimitReached(long elapsedMatchTicks, ManhuntSettings settings) {
         if (settings == null || !settings.timeLimitEnabled) {
             return false;
@@ -238,6 +286,13 @@ public class MatchRuntimeData {
         winOutcome = null;
         winReason = WinReason.NONE;
         savedDoDaylightCycle = null;
+        hasActiveCenter = false;
+        activeCenterX = 0;
+        activeCenterZ = 0;
+        hasMatchSpawn = false;
+        matchSpawnX = 0;
+        matchSpawnY = 64;
+        matchSpawnZ = 0;
         spectatorModeOverrides.clear();
         invulnerabilityRemainingTicks.clear();
     }
@@ -267,6 +322,13 @@ public class MatchRuntimeData {
         data.winOutcome = winOutcome == null ? null : winOutcome.name();
         data.winReason = winReason == null ? WinReason.NONE.name() : winReason.name();
         data.savedDoDaylightCycle = savedDoDaylightCycle;
+        data.hasActiveCenter = hasActiveCenter;
+        data.activeCenterX = activeCenterX;
+        data.activeCenterZ = activeCenterZ;
+        data.hasMatchSpawn = hasMatchSpawn;
+        data.matchSpawnX = matchSpawnX;
+        data.matchSpawnY = matchSpawnY;
+        data.matchSpawnZ = matchSpawnZ;
         for (Map.Entry<UUID, SettingEnums.SpectatorMode> entry : spectatorModeOverrides.entrySet()) {
             data.spectatorModeOverrides.put(entry.getKey().toString(), entry.getValue().name());
         }
@@ -337,6 +399,13 @@ public class MatchRuntimeData {
                 }
             }
             runtime.savedDoDaylightCycle = data.savedDoDaylightCycle;
+            runtime.hasActiveCenter = data.hasActiveCenter;
+            runtime.activeCenterX = data.activeCenterX;
+            runtime.activeCenterZ = data.activeCenterZ;
+            runtime.hasMatchSpawn = data.hasMatchSpawn;
+            runtime.matchSpawnX = data.matchSpawnX;
+            runtime.matchSpawnY = data.matchSpawnY;
+            runtime.matchSpawnZ = data.matchSpawnZ;
             if (data.spectatorModeOverrides != null) {
                 for (Map.Entry<String, String> entry : data.spectatorModeOverrides.entrySet()) {
                     UUID id = parseUuid(entry.getKey());
@@ -384,6 +453,13 @@ public class MatchRuntimeData {
         String winOutcome;
         String winReason = WinReason.NONE.name();
         Boolean savedDoDaylightCycle;
+        boolean hasActiveCenter;
+        int activeCenterX;
+        int activeCenterZ;
+        boolean hasMatchSpawn;
+        int matchSpawnX;
+        int matchSpawnY = 64;
+        int matchSpawnZ;
         Map<String, String> spectatorModeOverrides = new LinkedHashMap<String, String>();
     }
 }
