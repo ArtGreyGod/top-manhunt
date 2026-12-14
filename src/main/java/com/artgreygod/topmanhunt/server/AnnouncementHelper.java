@@ -78,7 +78,9 @@ public final class AnnouncementHelper {
                 runnerName, Integer.valueOf(livesLeft)).formatted(Formatting.YELLOW);
         Text withCountTitle = new TranslatableText("top-manhunt.announce.life_lost.title", runnerName)
                 .formatted(Formatting.YELLOW);
-        Text withCountSub = new TranslatableText("top-manhunt.announce.life_lost.subtitle", Integer.valueOf(livesLeft))
+        Text withCountSub = new TranslatableText(livesLeft == 1
+                        ? "top-manhunt.announce.life_lost.subtitle_one"
+                        : "top-manhunt.announce.life_lost.subtitle", Integer.valueOf(livesLeft))
                 .formatted(Formatting.GOLD);
 
         Text hiddenChat = new TranslatableText("top-manhunt.announce.life_lost.no_count", runnerName)

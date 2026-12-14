@@ -1,42 +1,45 @@
 package com.artgreygod.topmanhunt.client;
 
+import com.artgreygod.topmanhunt.client.ui.GuiText;
+import com.artgreygod.topmanhunt.client.ui.UiDraw;
 import com.artgreygod.topmanhunt.config.ClientConfig;
-import com.artgreygod.topmanhunt.core.DeathRecord;
 import com.artgreygod.topmanhunt.core.HudMath;
+import com.artgreygod.topmanhunt.mixin.BossBarHudAccessor;
 import com.artgreygod.topmanhunt.net.HudSyncData;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
-import net.minecraft.client.gui.DrawableHelper;
-import net.minecraft.client.util.Window;
 import net.minecraft.client.util.math.MatrixStack;
-import net.minecraft.client.util.math.Vector3f;
+import net.minecraft.entity.effect.StatusEffectInstance;
 
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Draws the in-game HUD: the corner panel (timer, tracker, runners, hunters) and the top-center status pills.
+ */
 @Environment(EnvType.CLIENT)
 public class ManhuntHudRenderer implements HudRenderCallback {
-    private static final int COMPASS_BOX_SIZE = 24;
-    private static final int PADDING = 6;
-    private static final int LINE_STEP = 11;
+    private static final int PAD = 5;
+    private static final int LINE = 10;
+    private static final int ROW = 11;
+    private static final int DIAL = 26;
+    private static final int MARGIN = 6;
+    private static final int MIN_WIDTH = 112;
+    private static final int MAX_HEART_ICONS = 5;
+    private static final int MAX_HUNTER_ROWS = 5;
 
-    private static final class ColoredLine {
-        final String text;
-        final int color;
-
-        ColoredLine(String text, int color) {
-            this.text = text;
-            this.color = color;
-        }
-    }
+    /** Smoothed tracker bearing so the needle glides between server updates instead of snapping. */
+    private static float smoothedBearing = Float.NaN;
+    private static long lastFrameNanos = 0L;
 
     @Override
     public void onHudRender(MatrixStack matrices, float tickDelta) {
         MinecraftClient client = MinecraftClient.getInstance();
-        if (client == null || client.options.hudHidden || client.player == null || client.world == null) {
+        if (client == null || client.options.hudHidden || client.options.debugEnabled
+                || client.player == null || client.world == null) {
             return;
         }
         HudSyncData hud = ClientState.getHudData();
@@ -44,361 +47,621 @@ public class ManhuntHudRenderer implements HudRenderCallback {
             return;
         }
         ClientConfig cfg = ClientState.getClientConfig();
-        Window window = client.getWindow();
-        int screenWidth = window.getScaledWidth();
-        int screenHeight = window.getScaledHeight();
-        TextRenderer tr = client.textRenderer;
+        int screenW = client.getWindow().getScaledWidth();
+        int screenH = client.getWindow().getScaledHeight();
+        float yaw = client.player.getYaw(tickDelta);
+        String selfName = client.player.getGameProfile().getName();
 
-        if (cfg.showWarnings) {
-            renderTopBanners(matrices, tr, screenWidth, hud);
+        if (hud.softBorderOutside && cfg.showWarnings) {
+            float pulse = 0.55f + 0.25f * (float) Math.sin(System.currentTimeMillis() / 260.0);
+            int base = hud.softBorderDamaging ? 0x80FF2A2A : 0x4CFF5A3A;
+            UiDraw.edgeVignette(matrices, screenW, screenH, 28, UiDraw.withAlpha(base, pulse));
         }
-        renderCornerPanel(matrices, client, tr, screenWidth, screenHeight, tickDelta, hud, cfg);
+
+        Panel panel = Panel.build(client.textRenderer, hud, cfg, selfName, false);
+        int[] panelRect = null;
+        if (panel != null) {
+            panelRect = drawPanelAtCorner(matrices, client, panel, cfg, screenW, screenH, yaw, true);
+        }
+        if (cfg.showWarnings) {
+            renderPills(matrices, client, hud, screenW, panelRect);
+        }
     }
 
-    private void renderTopBanners(MatrixStack matrices, TextRenderer tr, int screenWidth, HudSyncData hud) {
-        int bannerY = 10;
-        if ("PAUSED".equals(hud.matchState)) {
-            List<ColoredLine> lines = new ArrayList<ColoredLine>();
-            lines.add(new ColoredLine("PAUSED", 0xFFFFD54F));
-            if (hud.pauseReason != null && !hud.pauseReason.isEmpty()) {
-                lines.add(new ColoredLine(hud.pauseReason, 0xFFE0E0E0));
+    // ------------------------------------------------------------------
+    // Corner panel
+    // ------------------------------------------------------------------
+
+    /** Draws the panel at the configured corner and returns its screen rectangle {x1, y1, x2, y2}. */
+    static int[] drawPanelAtCorner(
+            MatrixStack m,
+            MinecraftClient client,
+            Panel panel,
+            ClientConfig cfg,
+            int screenW,
+            int screenH,
+            float playerYaw,
+            boolean avoidEffects
+    ) {
+        float scale = cfg.hudScale;
+        float w = panel.width * scale;
+        float h = panel.height * scale;
+        float topInset = MARGIN;
+        if (avoidEffects && cfg.hudCorner == ClientConfig.HudCorner.TOP_RIGHT) {
+            topInset = Math.max(topInset, statusEffectInset(client));
+        }
+        float x;
+        float y;
+        switch (cfg.hudCorner) {
+            case TOP_LEFT:
+                x = MARGIN;
+                y = MARGIN;
+                break;
+            case BOTTOM_LEFT:
+                x = MARGIN;
+                y = screenH - h - MARGIN;
+                break;
+            case BOTTOM_RIGHT:
+                x = screenW - w - MARGIN;
+                y = screenH - h - MARGIN;
+                break;
+            case TOP_RIGHT:
+            default:
+                x = screenW - w - MARGIN;
+                y = topInset;
+                break;
+        }
+        x = Math.max(MARGIN, x);
+        y = Math.max(MARGIN, y);
+
+        m.push();
+        m.translate(x, y, 0.0);
+        m.scale(scale, scale, 1.0f);
+        panel.render(m, client.textRenderer, playerYaw);
+        m.pop();
+        return new int[]{(int) x, (int) y, (int) Math.ceil(x + w), (int) Math.ceil(y + h)};
+    }
+
+    /** Vertical space taken by vanilla's status-effect icons in the top-right corner. */
+    private static float statusEffectInset(MinecraftClient client) {
+        if (client.player == null) {
+            return 0;
+        }
+        boolean beneficial = false;
+        boolean harmful = false;
+        for (StatusEffectInstance effect : client.player.getStatusEffects()) {
+            if (!effect.shouldShowIcon()) {
+                continue;
             }
+            if (effect.getEffectType().isBeneficial()) {
+                beneficial = true;
+            } else {
+                harmful = true;
+            }
+        }
+        if (harmful) {
+            return 27 + 24 + 3;
+        }
+        if (beneficial) {
+            return 1 + 24 + 3;
+        }
+        return 0;
+    }
+
+    /** Pre-measured panel contents; built once per frame from the synced HUD data. */
+    static final class Panel {
+        final HudSyncData hud;
+        final ClientConfig cfg;
+        final String selfName;
+        final boolean preview;
+
+        boolean showHeader;
+        boolean showTracker;
+        boolean showRunners;
+        boolean showLives;
+        boolean showHunters;
+
+        String timerText = "";
+        String timerSuffix = "";
+        String stateText = "";
+        int stateColor = UiDraw.TEXT;
+
+        String trackerLabel = "";
+        String trackerName = "";
+        int trackerNameColor = UiDraw.TEXT;
+        String trackerSub = "";
+        int trackerSubColor = UiDraw.MUTED;
+
+        int width;
+        int height;
+
+        private Panel(HudSyncData hud, ClientConfig cfg, String selfName, boolean preview) {
+            this.hud = hud;
+            this.cfg = cfg;
+            this.selfName = selfName == null ? "" : selfName;
+            this.preview = preview;
+        }
+
+        static Panel build(TextRenderer tr, HudSyncData hud, ClientConfig cfg, String selfName, boolean preview) {
+            Panel p = new Panel(hud, cfg, selfName, preview);
+            p.showHeader = hud.allowTimer && cfg.showTimer;
+            p.showTracker = hud.allowTracker && hud.trackerActive && cfg.showTracker;
+            p.showLives = hud.allowLivesPanel && cfg.showLivesPanel;
+            boolean showTeams = hud.allowTeamList && cfg.showTeamList;
+            p.showRunners = !hud.runners.isEmpty() && (p.showLives || showTeams);
+            p.showHunters = showTeams && !hud.hunters.isEmpty();
+            if (!p.showHeader && !p.showTracker && !p.showRunners && !p.showHunters) {
+                return null;
+            }
+            p.measure(tr);
+            return p;
+        }
+
+        private void measure(TextRenderer tr) {
+            int w = MIN_WIDTH;
+            int h = PAD;
+            boolean first = true;
+
+            if (showHeader) {
+                timerText = GuiText.clock(hud.elapsedMatchTicks);
+                timerSuffix = hud.timeLimitEnabled
+                        ? " / " + GuiText.clock((long) hud.timeLimitMinutes * 60L * 20L)
+                        : "";
+                if ("ENDED".equals(hud.matchState)) {
+                    stateText = GuiText.outcomeLabel(hud.winOutcome);
+                    stateColor = GuiText.outcomeColor(hud.winOutcome);
+                } else {
+                    stateText = GuiText.stateLabel(hud.matchState);
+                    stateColor = GuiText.stateColor(hud.matchState);
+                }
+                w = Math.max(w, PAD * 2 + tr.getWidth(timerText + timerSuffix) + 14 + tr.getWidth(stateText) + 6);
+                h += LINE;
+                first = false;
+            }
+
+            if (showTracker) {
+                buildTrackerText();
+                int textW = Math.max(tr.getWidth(trackerLabel), Math.max(tr.getWidth(trackerName), tr.getWidth(trackerSub)));
+                w = Math.max(w, PAD * 2 + DIAL + 6 + textW);
+                h += (first ? 0 : 5) + 30;
+                first = false;
+            }
+
+            if (showRunners) {
+                h += (first ? 0 : 5) + LINE + hud.runners.size() * ROW;
+                w = Math.max(w, PAD * 2 + sectionHeaderWidth(tr, "top-manhunt.hud.runners", aliveCountText()));
+                for (HudSyncData.RunnerHudEntry r : hud.runners) {
+                    w = Math.max(w, PAD * 2 + 12 + tr.getWidth(r.name) + 8 + livesWidth(tr, r));
+                }
+                first = false;
+            }
+
+            if (showHunters) {
+                int shown = Math.min(MAX_HUNTER_ROWS, hud.hunters.size());
+                int extra = hud.hunters.size() > shown ? 1 : 0;
+                h += (first ? 0 : 5) + LINE + (shown + extra) * ROW;
+                w = Math.max(w, PAD * 2 + sectionHeaderWidth(tr, "top-manhunt.hud.hunters",
+                        Integer.toString(hud.hunters.size())));
+                for (int i = 0; i < shown; i++) {
+                    w = Math.max(w, PAD * 2 + 12 + tr.getWidth(hud.hunters.get(i)));
+                }
+            }
+
+            h += PAD - 1;
+            this.width = w + 2; // + accent stripe
+            this.height = h;
+        }
+
+        private void buildTrackerText() {
+            boolean runnerSide = "RUNNER".equals(hud.selfTeam);
+            trackerLabel = GuiText.tr(runnerSide ? "top-manhunt.hud.tracker.label_hunter" : "top-manhunt.hud.tracker.label");
+            if ("NO_TARGET".equals(hud.trackerMode)) {
+                trackerName = GuiText.tr(runnerSide ? "top-manhunt.hud.tracker.no_hunters" : "top-manhunt.hud.tracker.no_target");
+                trackerNameColor = UiDraw.MUTED;
+                trackerSub = "";
+                return;
+            }
+            trackerName = hud.trackerTargetName;
+            trackerNameColor = hud.trackerTargetOffline ? UiDraw.WARN : UiDraw.TEXT;
+
+            List<String> parts = new ArrayList<String>();
+            String dim = (hud.allowDimension && cfg.showDimension) ? GuiText.dimensionLabel(hud.trackerTargetDimension) : "";
+            boolean showDist = hud.allowDistance && cfg.showDistance && hud.trackerDistanceBlocks >= 0;
+            if ("LAST_PORTAL".equals(hud.trackerMode)) {
+                parts.add(GuiText.tr("top-manhunt.hud.tracker.last_portal"));
+                if (showDist) {
+                    parts.add(GuiText.distance(hud.trackerDistanceBlocks));
+                }
+                trackerSubColor = UiDraw.PORTAL;
+            } else if ("SPIN".equals(hud.trackerMode)) {
+                parts.add(dim.isEmpty() ? GuiText.tr("top-manhunt.hud.tracker.other_dimension") : dim);
+                trackerSubColor = UiDraw.WARN;
+            } else {
+                if (showDist) {
+                    parts.add(GuiText.distance(hud.trackerDistanceBlocks));
+                }
+                if (!dim.isEmpty()) {
+                    parts.add(dim);
+                }
+                trackerSubColor = UiDraw.MUTED;
+            }
+            if (hud.trackerTargetOffline) {
+                parts.add(GuiText.tr("top-manhunt.hud.offline"));
+            }
+            trackerSub = join(parts, " · ");
+        }
+
+        private String aliveCountText() {
+            int alive = 0;
+            for (HudSyncData.RunnerHudEntry r : hud.runners) {
+                if (!r.eliminated) {
+                    alive++;
+                }
+            }
+            return GuiText.tr("top-manhunt.hud.alive", Integer.toString(alive), Integer.toString(hud.runners.size()));
+        }
+
+        private static int sectionHeaderWidth(TextRenderer tr, String key, String right) {
+            return tr.getWidth(GuiText.tr(key)) + 10 + tr.getWidth(right);
+        }
+
+        private int livesWidth(TextRenderer tr, HudSyncData.RunnerHudEntry r) {
+            if (r.eliminated) {
+                return tr.getWidth(GuiText.tr("top-manhunt.hud.out"));
+            }
+            if (r.offline && (!showLives || r.lives < 0)) {
+                return tr.getWidth(GuiText.tr("top-manhunt.hud.offline"));
+            }
+            if (!showLives || r.lives < 0) {
+                return 0;
+            }
+            if (r.lives <= MAX_HEART_ICONS) {
+                return r.lives * 8 + 1;
+            }
+            return 10 + tr.getWidth("×" + r.lives);
+        }
+
+        void render(MatrixStack m, TextRenderer tr, float playerYaw) {
+            UiDraw.panel(m, 0, 0, width, height, UiDraw.HUD_BG, UiDraw.HUD_BORDER);
+            UiDraw.fill(m, 1, 1, 3, height - 1, UiDraw.withAlpha(UiDraw.teamColor(hud.selfTeam), 0.9f));
+
+            int left = PAD + 2;
+            int right = width - PAD;
+            int y = PAD;
+            boolean first = true;
+
+            if (showHeader) {
+                tr.drawWithShadow(m, timerText, left, y, UiDraw.TEXT);
+                if (!timerSuffix.isEmpty()) {
+                    tr.drawWithShadow(m, timerSuffix, left + tr.getWidth(timerText), y, UiDraw.DIM);
+                }
+                int sw = tr.getWidth(stateText);
+                int dotX = right - sw - 7;
+                UiDraw.disc(m, dotX + 2.0f, y + 3.5f, 2.2f, stateColorPulse(), 12);
+                tr.drawWithShadow(m, stateText, right - sw, y, stateColor);
+                y += LINE;
+                first = false;
+            }
+
+            if (showTracker) {
+                y = divider(m, left, right, y, first);
+                renderTracker(m, tr, left, y, playerYaw);
+                y += 30;
+                first = false;
+            }
+
+            if (showRunners) {
+                y = divider(m, left, right, y, first);
+                y = sectionHeader(m, tr, left, right, y, GuiText.tr("top-manhunt.hud.runners"), UiDraw.RUNNER, aliveCountText());
+                for (HudSyncData.RunnerHudEntry r : hud.runners) {
+                    renderRunnerRow(m, tr, left, right, y, r);
+                    y += ROW;
+                }
+                first = false;
+            }
+
+            if (showHunters) {
+                y = divider(m, left, right, y, first);
+                y = sectionHeader(m, tr, left, right, y, GuiText.tr("top-manhunt.hud.hunters"), UiDraw.HUNTER,
+                        Integer.toString(hud.hunters.size()));
+                int shown = Math.min(MAX_HUNTER_ROWS, hud.hunters.size());
+                for (int i = 0; i < shown; i++) {
+                    String name = hud.hunters.get(i);
+                    UiDraw.face(m, name, left, y, 8, false);
+                    tr.drawWithShadow(m, name, left + 12, y, name.equals(selfName) ? UiDraw.ACCENT : UiDraw.TEXT);
+                    y += ROW;
+                }
+                if (hud.hunters.size() > shown) {
+                    tr.drawWithShadow(m, GuiText.tr("top-manhunt.hud.more", Integer.toString(hud.hunters.size() - shown)),
+                            left + 12, y, UiDraw.DIM);
+                }
+            }
+        }
+
+        private int stateColorPulse() {
+            if ("RUNNING".equals(hud.matchState) || "PAUSED".equals(hud.matchState)) {
+                float a = 0.65f + 0.35f * (float) Math.sin(System.currentTimeMillis() / 400.0);
+                return UiDraw.withAlpha(stateColor, a);
+            }
+            return stateColor;
+        }
+
+        private static int divider(MatrixStack m, int left, int right, int y, boolean first) {
+            if (first) {
+                return y;
+            }
+            UiDraw.hLine(m, left, right, y + 1, UiDraw.DIVIDER);
+            return y + 5;
+        }
+
+        private static int sectionHeader(MatrixStack m, TextRenderer tr, int left, int right, int y,
+                                         String title, int color, String rightText) {
+            tr.drawWithShadow(m, title, left, y, color);
+            tr.drawWithShadow(m, rightText, right - tr.getWidth(rightText), y, UiDraw.DIM);
+            return y + LINE + 1;
+        }
+
+        private void renderTracker(MatrixStack m, TextRenderer tr, int left, int y, float playerYaw) {
+            float cx = left + DIAL / 2.0f;
+            float cy = y + 15.0f;
+            UiDraw.disc(m, cx, cy, 12.0f, 0x66000000, 28);
+            UiDraw.ring(m, cx, cy, 11.4f, 12.4f, 0x38FFFFFF, 28);
+            // Forward tick: the top of the dial is the direction you are facing.
+            UiDraw.triangles(m, 0x88FFFFFF, cx - 1.6f, cy - 12.6f, cx + 1.6f, cy - 12.6f, cx, cy - 10.2f);
+
+            if ("SPIN".equals(hud.trackerMode)) {
+                float spin = (System.currentTimeMillis() % 1400L) / 1400.0f * 360.0f;
+                UiDraw.needle(m, cx, cy, 9.0f, 3.0f, spin, UiDraw.WARN);
+            } else if (hud.trackerHasBearing) {
+                float bearing = preview ? (System.currentTimeMillis() % 9000L) / 9000.0f * 360.0f
+                        : smoothBearing(hud.trackerBearingDegrees);
+                float rel = preview ? bearing : HudMath.computeRelativeArrowAngle(bearing, playerYaw);
+                int color = "LAST_PORTAL".equals(hud.trackerMode) ? UiDraw.PORTAL
+                        : ("RUNNER".equals(hud.selfTeam) ? UiDraw.HUNTER : UiDraw.RUNNER);
+                UiDraw.needle(m, cx, cy, 9.0f, 3.0f, rel, color);
+            } else {
+                UiDraw.disc(m, cx, cy, 2.0f, UiDraw.DIM, 10);
+            }
+            UiDraw.disc(m, cx, cy, 1.2f, 0xFF1A1D24, 8);
+
+            int tx = left + DIAL + 6;
+            tr.drawWithShadow(m, trackerLabel, tx, y, UiDraw.DIM);
+            tr.drawWithShadow(m, trackerName, tx, y + LINE, trackerNameColor);
+            if (!trackerSub.isEmpty()) {
+                tr.drawWithShadow(m, trackerSub, tx, y + LINE * 2, trackerSubColor);
+            }
+        }
+
+        private void renderRunnerRow(MatrixStack m, TextRenderer tr, int left, int right, int y, HudSyncData.RunnerHudEntry r) {
+            boolean dimmed = r.eliminated || r.offline;
+            UiDraw.face(m, r.name, left, y, 8, dimmed);
+            int nameColor = r.eliminated ? UiDraw.DIM
+                    : (r.offline ? UiDraw.MUTED : (r.name.equals(selfName) ? UiDraw.ACCENT : UiDraw.TEXT));
+            tr.drawWithShadow(m, r.name, left + 12, y, nameColor);
+            if (r.eliminated) {
+                int nw = tr.getWidth(r.name);
+                UiDraw.fill(m, left + 11, y + 4, left + 13 + nw, y + 5, UiDraw.withAlpha(UiDraw.DIM, 0.9f));
+                String out = GuiText.tr("top-manhunt.hud.out");
+                tr.drawWithShadow(m, out, right - tr.getWidth(out), y, UiDraw.DIM);
+                return;
+            }
+            if (showLives && r.lives >= 0) {
+                if (r.lives <= MAX_HEART_ICONS) {
+                    int hx = right - (r.lives * 8 + 1);
+                    for (int i = 0; i < r.lives; i++) {
+                        UiDraw.heart(m, hx + i * 8, y - 1, true);
+                    }
+                } else {
+                    String count = "×" + r.lives;
+                    int cw = tr.getWidth(count);
+                    UiDraw.heart(m, right - cw - 10, y - 1, true);
+                    tr.drawWithShadow(m, count, right - cw, y, UiDraw.TEXT);
+                }
+            } else if (r.offline) {
+                String off = GuiText.tr("top-manhunt.hud.offline");
+                tr.drawWithShadow(m, off, right - tr.getWidth(off), y, UiDraw.WARN);
+            }
+        }
+    }
+
+    private static float smoothBearing(float target) {
+        long now = System.nanoTime();
+        float dt = lastFrameNanos == 0L ? 1.0f : Math.min(1.0f, (now - lastFrameNanos) / 1.0e9f);
+        lastFrameNanos = now;
+        if (Float.isNaN(smoothedBearing) || dt >= 0.5f) {
+            smoothedBearing = target;
+            return target;
+        }
+        float diff = target - smoothedBearing;
+        while (diff > 180.0f) {
+            diff -= 360.0f;
+        }
+        while (diff < -180.0f) {
+            diff += 360.0f;
+        }
+        smoothedBearing += diff * Math.min(1.0f, dt * 10.0f);
+        return smoothedBearing;
+    }
+
+    // ------------------------------------------------------------------
+    // Top-center status pills
+    // ------------------------------------------------------------------
+
+    private static final class Pill {
+        final String title;
+        final int color;
+        final List<String> lines = new ArrayList<String>();
+        final List<Integer> lineColors = new ArrayList<Integer>();
+
+        Pill(String title, int color) {
+            this.title = title;
+            this.color = color;
+        }
+
+        Pill line(String text, int color) {
+            if (text != null && !text.isEmpty()) {
+                lines.add(text);
+                lineColors.add(Integer.valueOf(color));
+            }
+            return this;
+        }
+    }
+
+    private static void renderPills(MatrixStack m, MinecraftClient client, HudSyncData hud, int screenW, int[] panelRect) {
+        List<Pill> pills = new ArrayList<Pill>();
+        String state = hud.matchState;
+
+        if ("PAUSED".equals(state)) {
+            Pill p = new Pill(GuiText.tr("top-manhunt.hud.pill.paused"), UiDraw.WARN);
+            p.line(hud.pauseReason, UiDraw.MUTED);
             if (hud.offlineRunners != null && !hud.offlineRunners.isEmpty()) {
-                lines.add(new ColoredLine("Missing runner(s): " + joinStrings(hud.offlineRunners, ", "), 0xFFFF7043));
+                p.line(GuiText.tr("top-manhunt.hud.pill.waiting_for", join(hud.offlineRunners, ", ")), UiDraw.HUNTER);
             }
             if (hud.resumeCountdownTicks > 0) {
-                int secLeft = Math.max(1, (hud.resumeCountdownTicks + 19) / 20);
-                lines.add(new ColoredLine("Resuming in " + secLeft + "s...", 0xFF81C784));
+                p.line(GuiText.tr("top-manhunt.hud.pill.resuming", GuiText.secondsCeil(hud.resumeCountdownTicks)), UiDraw.OK);
             }
-            bannerY = drawCenteredBox(matrices, tr, screenWidth, bannerY, lines, 0xBB181408, 0xFFFFB300) + 6;
-        } else if ("COUNTDOWN".equals(hud.matchState)) {
-            int secLeft = Math.max(1, (hud.phaseRemainingTicks + 19) / 20);
-            List<ColoredLine> lines = new ArrayList<ColoredLine>();
-            lines.add(new ColoredLine("MATCH STARTING IN " + secLeft + "s", 0xFFFFD54F));
-            bannerY = drawCenteredBox(matrices, tr, screenWidth, bannerY, lines, 0xAA101016, 0xFFFFD54F) + 6;
-        } else if ("HEAD_START".equals(hud.matchState)) {
-            int secLeft = Math.max(1, (hud.phaseRemainingTicks + 19) / 20);
-            List<ColoredLine> lines = new ArrayList<ColoredLine>();
-            String msg = "HUNTER".equals(hud.selfTeam)
-                    ? "HEAD START: Hunters released in " + secLeft + "s"
-                    : "HEAD START: " + secLeft + "s remaining";
-            lines.add(new ColoredLine(msg, "HUNTER".equals(hud.selfTeam) ? 0xFFFF6E6E : 0xFFFFFF70));
-            bannerY = drawCenteredBox(matrices, tr, screenWidth, bannerY, lines, 0xAA141010, 0xFFFF8A65) + 6;
+            pills.add(p);
+        } else if ("COUNTDOWN".equals(state)) {
+            pills.add(new Pill(GuiText.tr("top-manhunt.hud.pill.starting", GuiText.secondsCeil(hud.phaseRemainingTicks)),
+                    UiDraw.ACCENT));
+        } else if ("HEAD_START".equals(state)) {
+            String time = GuiText.clock(Math.max(20, hud.phaseRemainingTicks + 19));
+            if ("HUNTER".equals(hud.selfTeam)) {
+                pills.add(new Pill(GuiText.tr("top-manhunt.hud.pill.released_in", time), UiDraw.HUNTER)
+                        .line(GuiText.tr("top-manhunt.hud.pill.head_start_hunter"), UiDraw.MUTED));
+            } else if ("RUNNER".equals(hud.selfTeam)) {
+                pills.add(new Pill(GuiText.tr("top-manhunt.hud.pill.head_start", time), UiDraw.RUNNER)
+                        .line(GuiText.tr("top-manhunt.hud.pill.head_start_runner"), UiDraw.MUTED));
+            } else {
+                pills.add(new Pill(GuiText.tr("top-manhunt.hud.pill.head_start", time), UiDraw.ACCENT));
+            }
         }
 
         if (hud.softBorderOutside) {
-            List<ColoredLine> lines = new ArrayList<ColoredLine>();
+            Pill p = new Pill(GuiText.tr("top-manhunt.hud.pill.outside_border"), UiDraw.DANGER);
             if (hud.softBorderDamaging) {
-                lines.add(new ColoredLine("OUTSIDE BORDER (" + hud.softBorderDistanceOutside + "m) - TAKING DAMAGE!", 0xFFFF5252));
+                p.line(GuiText.tr("top-manhunt.hud.pill.border_damage", GuiText.grouped(hud.softBorderDistanceOutside)), UiDraw.DANGER);
             } else {
-                int secLeft = Math.max(1, (hud.softBorderGraceRemainingTicks + 19) / 20);
-                lines.add(new ColoredLine("OUTSIDE BORDER (" + hud.softBorderDistanceOutside + "m) - Return within " + secLeft + "s", 0xFFFF8A80));
+                p.line(GuiText.tr("top-manhunt.hud.pill.border_return",
+                        GuiText.secondsCeil(hud.softBorderGraceRemainingTicks),
+                        GuiText.grouped(hud.softBorderDistanceOutside)), UiDraw.TEXT);
             }
-            bannerY = drawCenteredBox(matrices, tr, screenWidth, bannerY, lines, 0xCC300808, 0xFFFF3B3B) + 6;
+            pills.add(p);
         }
 
-        if (hud.timeLimitEnabled && ("RUNNING".equals(hud.matchState) || "HEAD_START".equals(hud.matchState))) {
-            long limitTicks = (long) hud.timeLimitMinutes * 60L * 20L;
-            long remainingTicks = limitTicks - hud.elapsedMatchTicks;
-            if (remainingTicks > 0 && remainingTicks <= 5L * 60L * 20L) {
-                List<ColoredLine> lines = new ArrayList<ColoredLine>();
-                lines.add(new ColoredLine("TIME LIMIT: " + DeathRecord.formatTimestamp(remainingTicks) + " left", 0xFFFFAB40));
-                drawCenteredBox(matrices, tr, screenWidth, bannerY, lines, 0xAA1E1208, 0xFFFFAB40);
-            }
-        }
-    }
-
-    private int drawCenteredBox(
-            MatrixStack matrices,
-            TextRenderer tr,
-            int screenWidth,
-            int topY,
-            List<ColoredLine> lines,
-            int bgColor,
-            int borderColor
-    ) {
-        int maxW = 80;
-        for (ColoredLine line : lines) {
-            int w = tr.getWidth(line.text);
-            if (w > maxW) {
-                maxW = w;
+        if (hud.timeLimitEnabled && ("RUNNING".equals(state) || "HEAD_START".equals(state))) {
+            long remaining = (long) hud.timeLimitMinutes * 60L * 20L - hud.elapsedMatchTicks;
+            if (remaining > 0 && remaining <= 5L * 60L * 20L) {
+                pills.add(new Pill(GuiText.tr("top-manhunt.hud.pill.time_left", GuiText.clock(remaining + 19)),
+                        remaining <= 60L * 20L ? UiDraw.DANGER : UiDraw.WARN));
             }
         }
-        int boxW = maxW + PADDING * 2 + 6;
-        int boxH = lines.size() * LINE_STEP + PADDING * 2 - 2;
-        int x1 = (screenWidth - boxW) / 2;
-        int y1 = topY;
-        int x2 = x1 + boxW;
-        int y2 = y1 + boxH;
-        drawPanelRect(matrices, x1, y1, x2, y2, bgColor, borderColor);
-        int textY = y1 + PADDING;
-        for (ColoredLine line : lines) {
-            int lw = tr.getWidth(line.text);
-            tr.drawWithShadow(matrices, line.text, x1 + (boxW - lw) / 2.0f, textY, line.color);
-            textY += LINE_STEP;
-        }
-        return y2;
-    }
 
-    private void renderCornerPanel(
-            MatrixStack matrices,
-            MinecraftClient client,
-            TextRenderer tr,
-            int screenWidth,
-            int screenHeight,
-            float tickDelta,
-            HudSyncData hud,
-            ClientConfig cfg
-    ) {
-        boolean showTracker = hud.allowTracker && hud.trackerActive && cfg.showTracker;
-        boolean showTimer = hud.allowTimer && cfg.showTimer;
-        boolean showLives = hud.allowLivesPanel && cfg.showLivesPanel;
-        boolean showTeams = hud.allowTeamList && cfg.showTeamList;
-        boolean showRunners = !hud.runners.isEmpty() && (showLives || showTeams);
-        boolean showHunters = showTeams && !hud.hunters.isEmpty();
-
-        if (!showTracker && !showTimer && !showRunners && !showHunters) {
+        if (pills.isEmpty()) {
             return;
         }
 
-        List<ColoredLine> bodyLines = new ArrayList<ColoredLine>();
-        if (showTimer) {
-            String timerStr = DeathRecord.formatTimestamp(hud.elapsedMatchTicks);
-            if (hud.timeLimitEnabled) {
-                timerStr = timerStr + " / " + hud.timeLimitMinutes + "m";
+        TextRenderer tr = client.textRenderer;
+        int y = 4 + bossBarInset(client);
+        for (Pill pill : pills) {
+            int w = tr.getWidth(pill.title);
+            for (String line : pill.lines) {
+                w = Math.max(w, tr.getWidth(line));
             }
-            String stateTag = "ENDED".equals(hud.matchState) ? " [ENDED]"
-                    : ("PAUSED".equals(hud.matchState) ? " [PAUSED]" : "");
-            bodyLines.add(new ColoredLine("Time: " + timerStr + stateTag, 0xFFFFF59D));
-        }
+            int boxW = w + 16;
+            int boxH = 6 + 10 + pill.lines.size() * 10 + 2;
+            int x = (screenW - boxW) / 2;
 
-        if (showRunners) {
-            bodyLines.add(new ColoredLine(showTeams ? "Runners:" : "Lives:", 0xFF69F0AE));
-            for (HudSyncData.RunnerHudEntry entry : hud.runners) {
-                StringBuilder sb = new StringBuilder();
-                sb.append(" ");
-                sb.append(entry.name);
-                if (entry.offline) {
-                    sb.append(" (offline)");
-                }
-                int color;
-                if (entry.eliminated) {
-                    sb.append(" - OUT");
-                    color = 0xFF9E9E9E;
-                } else if (showLives && entry.lives >= 0) {
-                    sb.append(" [").append(entry.lives).append(entry.lives == 1 ? " life]" : " lives]");
-                    color = entry.lives == 1 ? 0xFFFF5252 : (entry.lives == 2 ? 0xFFFFD54F : 0xFFB9F6CA);
+            if (panelRect != null && x < panelRect[2] && x + boxW > panelRect[0] && y < panelRect[3] && y + boxH > panelRect[1]) {
+                // Overlaps the corner panel: center in the free horizontal span, or drop below the panel.
+                boolean panelOnRight = panelRect[0] > screenW / 2;
+                int freeLeft = panelOnRight ? 0 : panelRect[2];
+                int freeRight = panelOnRight ? panelRect[0] : screenW;
+                if (freeRight - freeLeft >= boxW + 8) {
+                    x = freeLeft + (freeRight - freeLeft - boxW) / 2;
                 } else {
-                    color = 0xFFE0E0E0;
+                    y = panelRect[3] + 4;
                 }
-                bodyLines.add(new ColoredLine(sb.toString(), color));
             }
+
+            UiDraw.panel(m, x, y, x + boxW, y + boxH, 0xC80E1015, UiDraw.withAlpha(pill.color, 0.55f));
+            UiDraw.fill(m, x + 1, y + 1, x + boxW - 1, y + 2, UiDraw.withAlpha(pill.color, 0.85f));
+            int ty = y + 5;
+            tr.drawWithShadow(m, pill.title, x + (boxW - tr.getWidth(pill.title)) / 2.0f, ty, pill.color);
+            ty += 11;
+            for (int i = 0; i < pill.lines.size(); i++) {
+                String line = pill.lines.get(i);
+                tr.drawWithShadow(m, line, x + (boxW - tr.getWidth(line)) / 2.0f, ty, pill.lineColors.get(i).intValue());
+                ty += 10;
+            }
+            y += boxH + 3;
         }
-
-        if (showHunters) {
-            bodyLines.add(new ColoredLine("Hunters (" + hud.hunters.size() + "):", 0xFFFF8A80));
-            int shown = Math.min(6, hud.hunters.size());
-            StringBuilder line = new StringBuilder(" ");
-            for (int i = 0; i < shown; i++) {
-                if (i > 0) {
-                    line.append(", ");
-                }
-                line.append(hud.hunters.get(i));
-            }
-            if (hud.hunters.size() > shown) {
-                line.append(" +").append(hud.hunters.size() - shown);
-            }
-            bodyLines.add(new ColoredLine(line.toString(), 0xFFFFCDD2));
-        }
-
-        String trackerTitle = "";
-        String trackerSub = "";
-        if (showTracker) {
-            if ("NO_TARGET".equals(hud.trackerMode)) {
-                trackerTitle = "Target: (none)";
-            } else {
-                trackerTitle = hud.trackerTargetName + (hud.trackerTargetOffline ? " (offline)" : "");
-            }
-            List<String> subParts = new ArrayList<String>();
-            if (hud.allowDistance && cfg.showDistance && hud.trackerDistanceBlocks >= 0) {
-                subParts.add(hud.trackerDistanceBlocks + "m");
-            }
-            if (hud.allowDimension && cfg.showDimension
-                    && hud.trackerTargetDimension != null && !hud.trackerTargetDimension.isEmpty()) {
-                subParts.add(HudMath.formatDimensionLabel(hud.trackerTargetDimension));
-            }
-            if ("LAST_PORTAL".equals(hud.trackerMode)) {
-                subParts.add("Portal");
-            } else if ("SPIN".equals(hud.trackerMode)) {
-                subParts.add("Other dim");
-            }
-            trackerSub = joinStrings(subParts, " | ");
-        }
-
-        int contentWidth = 96;
-        if (showTracker) {
-            int tw = COMPASS_BOX_SIZE + 6 + Math.max(tr.getWidth(trackerTitle), tr.getWidth(trackerSub));
-            if (tw > contentWidth) {
-                contentWidth = tw;
-            }
-        }
-        for (ColoredLine line : bodyLines) {
-            int lw = tr.getWidth(line.text);
-            if (lw > contentWidth) {
-                contentWidth = lw;
-            }
-        }
-
-        int trackerHeight = showTracker ? (COMPASS_BOX_SIZE + (bodyLines.isEmpty() ? 0 : 6)) : 0;
-        int panelW = contentWidth + PADDING * 2;
-        int panelH = PADDING * 2 + trackerHeight + bodyLines.size() * LINE_STEP - (bodyLines.isEmpty() ? 0 : 2);
-
-        float scale = cfg.hudScale;
-        int margin = 8;
-        float scaledW = panelW * scale;
-        float scaledH = panelH * scale;
-        float originX;
-        float originY;
-        switch (cfg.hudCorner) {
-            case TOP_LEFT:
-                originX = margin;
-                originY = margin;
-                break;
-            case BOTTOM_LEFT:
-                originX = margin;
-                originY = Math.max(margin, screenHeight - scaledH - margin);
-                break;
-            case BOTTOM_RIGHT:
-                originX = Math.max(margin, screenWidth - scaledW - margin);
-                originY = Math.max(margin, screenHeight - scaledH - margin);
-                break;
-            case TOP_RIGHT:
-            default:
-                originX = Math.max(margin, screenWidth - scaledW - margin);
-                originY = margin;
-                break;
-        }
-
-        matrices.push();
-        matrices.translate(originX, originY, 0.0);
-        matrices.scale(scale, scale, 1.0f);
-
-        drawPanelRect(matrices, 0, 0, panelW, panelH, 0xAA101016, 0xFF3E4452);
-
-        int yCursor = PADDING;
-        if (showTracker) {
-            int cx = PADDING + COMPASS_BOX_SIZE / 2;
-            int cy = yCursor + COMPASS_BOX_SIZE / 2;
-            drawPanelRect(matrices, PADDING, yCursor, PADDING + COMPASS_BOX_SIZE, yCursor + COMPASS_BOX_SIZE,
-                    0xFF191B24, 0xFF565E70);
-
-            if ("SPIN".equals(hud.trackerMode)) {
-                float spinAngle = (float) ((System.currentTimeMillis() % 1000L) * 0.36);
-                drawArrow(matrices, cx, cy, spinAngle, 0xFFFFB74D);
-            } else if (hud.trackerHasBearing) {
-                float playerYaw = client.player.getYaw(tickDelta);
-                float relAngle = HudMath.computeRelativeArrowAngle(hud.trackerBearingDegrees, playerYaw);
-                int arrowColor = "LAST_PORTAL".equals(hud.trackerMode) ? 0xFFCE93D8 : 0xFF69F0AE;
-                drawArrow(matrices, cx, cy, relAngle, arrowColor);
-            } else {
-                DrawableHelper.fill(matrices, cx - 2, cy - 2, cx + 2, cy + 2, 0xFF757575);
-            }
-
-            int textX = PADDING + COMPASS_BOX_SIZE + 6;
-            int titleColor = hud.trackerTargetOffline ? 0xFFFFD54F : 0xFFFFFFFF;
-            tr.drawWithShadow(matrices, trackerTitle, textX, yCursor + 2, titleColor);
-            if (!trackerSub.isEmpty()) {
-                tr.drawWithShadow(matrices, trackerSub, textX, yCursor + 13, 0xFFB0BEC5);
-            }
-            yCursor += trackerHeight;
-        }
-
-        for (ColoredLine line : bodyLines) {
-            tr.drawWithShadow(matrices, line.text, PADDING, yCursor, line.color);
-            yCursor += LINE_STEP;
-        }
-
-        matrices.pop();
     }
 
-    private static void drawArrow(MatrixStack matrices, int cx, int cy, float angleDegrees, int color) {
-        matrices.push();
-        matrices.translate(cx, cy, 0.0);
-        matrices.multiply(Vector3f.POSITIVE_Z.getDegreesQuaternion(angleDegrees));
-        DrawableHelper.fill(matrices, -1, -6, 1, 6, color);
-        DrawableHelper.fill(matrices, -2, -5, 2, -3, color);
-        DrawableHelper.fill(matrices, -3, -3, 3, -1, color);
-        DrawableHelper.fill(matrices, -1, -8, 1, -6, 0xFFFFFFFF);
-        matrices.pop();
-    }
-
-    private static void drawPanelRect(
-            MatrixStack matrices,
-            int x1,
-            int y1,
-            int x2,
-            int y2,
-            int bgColor,
-            int borderColor
-    ) {
-        DrawableHelper.fill(matrices, x1, y1, x2, y2, bgColor);
-        DrawableHelper.fill(matrices, x1, y1, x2, y1 + 1, borderColor);
-        DrawableHelper.fill(matrices, x1, y2 - 1, x2, y2, borderColor);
-        DrawableHelper.fill(matrices, x1, y1, x1 + 1, y2, borderColor);
-        DrawableHelper.fill(matrices, x2 - 1, y1, x2, y2, borderColor);
-    }
-
-    private static String joinStrings(List<String> items, String sep) {
-        if (items == null || items.isEmpty()) {
-            return "";
+    private static int bossBarInset(MinecraftClient client) {
+        try {
+            int count = ((BossBarHudAccessor) client.inGameHud.getBossBarHud()).topmanhunt$getBossBars().size();
+            return count <= 0 ? 0 : Math.min(count, 4) * 19 + 2;
+        } catch (RuntimeException ex) {
+            return 0;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Preview (used by the HUD Layout screen)
+    // ------------------------------------------------------------------
+
+    /** Renders a sample panel at the configured position so players can see placement and scale. */
+    public static void renderPreview(MatrixStack m, ClientConfig cfg, int screenW, int screenH) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        String selfName = client.player != null ? client.player.getGameProfile().getName() : "You";
+        HudSyncData sample = sampleData(selfName);
+        Panel panel = Panel.build(client.textRenderer, sample, cfg, selfName, true);
+        if (panel == null) {
+            return;
+        }
+        int[] rect = drawPanelAtCorner(m, client, panel, cfg, screenW, screenH, 0.0f, false);
+        String tag = GuiText.tr("top-manhunt.options.preview_tag");
+        TextRenderer tr = client.textRenderer;
+        int tw = tr.getWidth(tag) + 8;
+        boolean top = cfg.hudCorner == ClientConfig.HudCorner.TOP_LEFT || cfg.hudCorner == ClientConfig.HudCorner.TOP_RIGHT;
+        boolean leftSide = cfg.hudCorner == ClientConfig.HudCorner.TOP_LEFT || cfg.hudCorner == ClientConfig.HudCorner.BOTTOM_LEFT;
+        int tx = leftSide ? rect[0] : rect[2] - tw;
+        int ty = top ? rect[3] + 3 : rect[1] - 14;
+        UiDraw.panel(m, tx, ty, tx + tw, ty + 11, 0xCC1B1F27, UiDraw.withAlpha(UiDraw.ACCENT, 0.6f));
+        tr.drawWithShadow(m, tag, tx + 4, ty + 2, UiDraw.ACCENT);
+    }
+
+    private static HudSyncData sampleData(String selfName) {
+        HudSyncData d = new HudSyncData();
+        d.matchState = "RUNNING";
+        d.elapsedMatchTicks = (12L * 60L + 34L) * 20L;
+        d.selfTeam = "HUNTER";
+        d.trackerActive = true;
+        d.trackerMode = "SAME_DIMENSION";
+        d.trackerTargetName = GuiText.tr("top-manhunt.options.sample_runner", "1");
+        d.trackerHasBearing = true;
+        d.trackerDistanceBlocks = 312;
+        d.trackerTargetDimension = "minecraft:overworld";
+        d.runners.add(new HudSyncData.RunnerHudEntry(GuiText.tr("top-manhunt.options.sample_runner", "1"), 3, false, false));
+        d.runners.add(new HudSyncData.RunnerHudEntry(GuiText.tr("top-manhunt.options.sample_runner", "2"), 1, false, false));
+        d.runners.add(new HudSyncData.RunnerHudEntry(GuiText.tr("top-manhunt.options.sample_runner", "3"), 0, true, false));
+        d.hunters.add(selfName);
+        d.hunters.add(GuiText.tr("top-manhunt.options.sample_hunter", "2"));
+        return d;
+    }
+
+    private static String join(List<String> items, String sep) {
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < items.size(); i++) {
-            if (i > 0) {
+        for (String s : items) {
+            if (s == null || s.isEmpty()) {
+                continue;
+            }
+            if (sb.length() > 0) {
                 sb.append(sep);
             }
-            sb.append(items.get(i));
+            sb.append(s);
         }
         return sb.toString();
-    }
-
-    public static void renderHudPreview(
-            MatrixStack matrices,
-            TextRenderer tr,
-            int boxX,
-            int boxY,
-            int boxW,
-            int boxH,
-            ClientConfig cfg
-    ) {
-        drawPanelRect(matrices, boxX, boxY, boxX + boxW, boxY + boxH, 0xFF141720, 0xFF455A64);
-        int baseW = 72;
-        int baseH = 44;
-        int previewW = Math.max(36, Math.min(boxW - 16, Math.round(baseW * (cfg.hudScale * 0.55f))));
-        int previewH = Math.max(20, Math.min(boxH - 16, Math.round(baseH * (cfg.hudScale * 0.55f))));
-        int pad = 6;
-        int px;
-        int py;
-        switch (cfg.hudCorner) {
-            case TOP_LEFT:
-                px = boxX + pad;
-                py = boxY + pad;
-                break;
-            case BOTTOM_LEFT:
-                px = boxX + pad;
-                py = boxY + boxH - previewH - pad;
-                break;
-            case BOTTOM_RIGHT:
-                px = boxX + boxW - previewW - pad;
-                py = boxY + boxH - previewH - pad;
-                break;
-            case TOP_RIGHT:
-            default:
-                px = boxX + boxW - previewW - pad;
-                py = boxY + pad;
-                break;
-        }
-        drawPanelRect(matrices, px, py, px + previewW, py + previewH, 0xCC1E2633, 0xFF69F0AE);
-        tr.drawWithShadow(matrices, "HUD", px + 4, py + 4, 0xFFFFFFFF);
     }
 }

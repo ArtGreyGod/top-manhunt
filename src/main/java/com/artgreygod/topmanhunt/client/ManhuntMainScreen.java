@@ -1,91 +1,83 @@
 package com.artgreygod.topmanhunt.client;
 
+import com.artgreygod.topmanhunt.client.ui.FlatButton;
+import com.artgreygod.topmanhunt.client.ui.GuiText;
+import com.artgreygod.topmanhunt.client.ui.UiDraw;
+import com.artgreygod.topmanhunt.config.SettingsLayout;
 import com.artgreygod.topmanhunt.config.SettingsRegistry;
 import com.artgreygod.topmanhunt.net.GuiSyncData;
+import com.artgreygod.topmanhunt.net.HudSyncData;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
-import net.minecraft.client.gui.DrawableHelper;
+import net.minecraft.client.gui.Element;
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.text.LiteralText;
+import net.minecraft.text.StringRenderable;
 import net.minecraft.text.TranslatableText;
+import net.minecraft.util.Formatting;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.Locale;
 
+/**
+ * The TOP Manhunt control panel: teams, rules, tracking/HUD, world, presets and hosts, plus match controls.
+ * Hosts edit; everyone else gets a read-only view (PERM-7). All state comes from the server's GUI sync.
+ */
 @Environment(EnvType.CLIENT)
 public class ManhuntMainScreen extends Screen {
     public enum Tab {
-        TEAMS("Teams"),
-        GAMEPLAY("Gameplay"),
-        COMPASS_HUD("Compass/HUD"),
-        WORLD("World"),
-        PRESETS("Presets"),
-        HOSTS("Hosts");
+        TEAMS, RULES, TRACKING, WORLD, PRESETS, HOSTS;
 
-        final String label;
-
-        Tab(String label) {
-            this.label = label;
+        String label() {
+            return GuiText.tr("top-manhunt.gui.tab." + name().toLowerCase(Locale.ROOT));
         }
     }
 
-    private static final List<String> COMPASS_HUD_KEYS = Arrays.asList(
-            "compass.giveOnRelease",
-            "compass.updateMode",
-            "compass.updateIntervalTicks",
-            "compass.crossDimensionMode",
-            "compass.bound",
-            "compass.runnerTracker",
-            "hud.allowTracker",
-            "hud.allowDistance",
-            "hud.allowDimension",
-            "hud.allowLivesPanel",
-            "hud.allowTeamList",
-            "hud.allowTimer",
-            "hud.hideRunnerLivesFromHunters"
-    );
+    private static final int ROW_H = 20;
+    private static final int CTRL_W = 132;
+    private static final int BTN_H = 16;
+    private static final long FEEDBACK_MS = 8000L;
+    private static final long CONFIRM_MS = 4000L;
 
-    private static final List<String> WORLD_KEYS = Arrays.asList(
-            "center.mode",
-            "center.x",
-            "center.z",
-            "center.randomMaxDistance",
-            "center.randomMinDistance",
-            "border.type",
-            "border.size",
-            "border.soft.graceSeconds",
-            "border.soft.damageAmount",
-            "border.soft.damageIntervalSeconds",
-            "border.nether.mode",
-            "border.nether.customSize",
-            "border.allowStartWithoutStronghold",
-            "border.strongholdMargin"
-    );
+    private static Tab lastTab = Tab.TEAMS;
 
-    private static final Set<String> NON_GAMEPLAY_KEYS = new HashSet<String>();
-
-    static {
-        NON_GAMEPLAY_KEYS.addAll(COMPASS_HUD_KEYS);
-        NON_GAMEPLAY_KEYS.addAll(WORLD_KEYS);
-    }
-
-    private static final int ROW_HEIGHT = 21;
-
-    private Tab activeTab = Tab.TEAMS;
-    private int scrollOffset = 0;
+    private Tab activeTab = lastTab;
+    private int scrollRow = 0;
     private int maxScroll = 0;
     private int randomizeRunnerCount = 1;
-    private String editingSettingKey = null;
-    private String draftInputText = "";
+
+    private String editingKey = null;
+    private String draftText = "";
     private TextFieldWidget inputField;
-    private long resetConfirmExpiresMs = 0L;
+    private final List<int[]> fieldBoxes = new ArrayList<int[]>();
+
+    private String confirmAction = null;
+    private long confirmUntil = 0L;
+
+    private GuiSyncData lastSeenData = null;
+    private String statusText = "";
+    private boolean statusError = false;
+    private long statusUntil = 0L;
+    private long lastResyncRequestMs = 0L;
+    private boolean draggingScrollbar = false;
+
+    // Layout (computed in computeLayout)
+    private int px;
+    private int pw;
+    private int top;
+    private int bottom;
+    private int tabsY;
+    private int toolbarY;
+    private int listTop;
+    private int listBottom;
+    private int footerY;
+    private int visibleRows;
+
+    private final List<Row> rows = new ArrayList<Row>();
 
     public ManhuntMainScreen() {
         super(new TranslatableText("top-manhunt.gui.title"));
@@ -98,7 +90,7 @@ public class ManhuntMainScreen extends Screen {
 
     public void refreshFromSync() {
         if (this.inputField != null) {
-            this.draftInputText = this.inputField.getText();
+            this.draftText = this.inputField.getText();
         }
         if (this.client != null) {
             this.init(this.client, this.width, this.height);
@@ -111,920 +103,1327 @@ public class ManhuntMainScreen extends Screen {
         if (this.inputField != null) {
             this.inputField.tick();
         }
-        if (this.resetConfirmExpiresMs > 0L && System.currentTimeMillis() > this.resetConfirmExpiresMs) {
-            this.resetConfirmExpiresMs = 0L;
+        long now = System.currentTimeMillis();
+        if (confirmAction != null && now > confirmUntil) {
+            confirmAction = null;
             refreshFromSync();
         }
+        // Keep the snapshot fresh if the match state changed underneath us (e.g. another host started it).
+        GuiSyncData data = ClientState.getGuiData();
+        HudSyncData hud = ClientState.getHudData();
+        if (data != null && hud != null && !hud.matchState.equals(data.matchState) && now - lastResyncRequestMs > 1000L) {
+            lastResyncRequestMs = now;
+            ClientNetworking.sendRequestGuiSync(false);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Layout & widget construction
+    // ------------------------------------------------------------------
+
+    private void computeLayout(GuiSyncData data) {
+        pw = Math.min(560, this.width - 16);
+        px = (this.width - pw) / 2;
+        top = 6;
+        bottom = this.height - 6;
+        tabsY = top + 26;
+        boolean toolbar = data != null && hasToolbar(data);
+        toolbarY = tabsY + 22;
+        listTop = toolbar ? toolbarY + 24 : tabsY + 22;
+        footerY = bottom - 22;
+        listBottom = footerY - 16;
+        visibleRows = Math.max(1, (listBottom - listTop) / ROW_H);
     }
 
     @Override
     protected void init() {
         super.init();
         this.inputField = null;
+        this.fieldBoxes.clear();
+        this.rows.clear();
         GuiSyncData data = ClientState.getGuiData();
         if (data == null) {
             ClientNetworking.sendRequestGuiSync(false);
         }
+        noteFeedback(data);
+        computeLayout(data);
 
-        int panelW = Math.min(540, this.width - 16);
-        int leftX = (this.width - panelW) / 2;
-
-        // Tab buttons
-        Tab[] tabs = Tab.values();
-        int tabGap = 2;
-        int tabW = (panelW - tabGap * (tabs.length - 1)) / tabs.length;
-        int tabY = 30;
-        for (int i = 0; i < tabs.length; i++) {
-            final Tab t = tabs[i];
-            int tx = leftX + i * (tabW + tabGap);
-            String label = (t == activeTab) ? ("[" + t.label + "]") : t.label;
-            ButtonWidget tabBtn = new ButtonWidget(tx, tabY, tabW, 18, new LiteralText(label),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            if (activeTab != t) {
-                                activeTab = t;
-                                scrollOffset = 0;
-                                editingSettingKey = null;
-                                draftInputText = "";
-                                init(client, width, height);
-                            }
-                        }
-                    });
-            tabBtn.active = (t != activeTab);
-            this.addButton(tabBtn);
+        // Tabs
+        int tx = px + 8;
+        for (final Tab t : Tab.values()) {
+            int w = this.textRenderer.getWidth(t.label()) + 14;
+            this.addButton(new FlatButton(tx, tabsY, w, BTN_H, t.label(), FlatButton.Style.TAB, b -> switchTab(t))
+                    .selected(t == activeTab));
+            tx += w + 2;
         }
 
-        int bodyTop = 54;
-        int bodyBottom = this.height - 52;
-        int visibleRows = Math.max(1, (bodyBottom - bodyTop) / ROW_HEIGHT);
-
-        if (data != null) {
-            buildBodyWidgets(data, leftX, panelW - 18, bodyTop, visibleRows);
-            buildInputActionBar(data, leftX, panelW, this.height - 48);
+        if (data == null) {
+            addFooter(null);
+            return;
         }
 
-        // Scroll up/down buttons on right edge of body
-        int scrollX = leftX + panelW - 16;
-        ButtonWidget upBtn = new ButtonWidget(scrollX, bodyTop, 16, 16, new LiteralText("^"),
-                new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        if (scrollOffset > 0) {
-                            scrollOffset--;
-                            init(client, width, height);
-                        }
-                    }
-                });
-        upBtn.active = scrollOffset > 0;
-        this.addButton(upBtn);
-
-        ButtonWidget downBtn = new ButtonWidget(scrollX, Math.max(bodyTop + 18, bodyBottom - 16), 16, 16,
-                new LiteralText("v"), new ButtonWidget.PressAction() {
-            @Override
-            public void onPress(ButtonWidget button) {
-                if (scrollOffset < maxScroll) {
-                    scrollOffset++;
-                    init(client, width, height);
-                }
+        buildRows(data);
+        maxScroll = Math.max(0, rows.size() - visibleRows);
+        scrollRow = Math.max(0, Math.min(scrollRow, maxScroll));
+        int rowX = px + 8;
+        int rowW = pw - 16 - 8; // leave room for the scrollbar
+        for (int i = 0; i < visibleRows; i++) {
+            int idx = scrollRow + i;
+            if (idx >= rows.size()) {
+                break;
             }
-        });
-        downBtn.active = scrollOffset < maxScroll;
-        this.addButton(downBtn);
+            rows.get(idx).build(rowX, listTop + i * ROW_H, rowW);
+        }
 
-        buildFooterBar(data, leftX, panelW, this.height - 24);
+        buildToolbar(data);
+        addFooter(data);
     }
 
-    private void buildBodyWidgets(GuiSyncData data, int leftX, int bodyW, int bodyTop, int visibleRows) {
+    private void switchTab(Tab t) {
+        if (activeTab != t) {
+            activeTab = t;
+            lastTab = t;
+            scrollRow = 0;
+            editingKey = null;
+            draftText = "";
+            confirmAction = null;
+            init(client, width, height);
+        }
+    }
+
+    private void rebuild() {
+        init(client, width, height);
+    }
+
+    private void noteFeedback(GuiSyncData data) {
+        if (data == null || data == lastSeenData) {
+            return;
+        }
+        lastSeenData = data;
+        String fb = GuiText.feedback(data);
+        if (!fb.isEmpty()) {
+            statusText = fb;
+            statusError = data.feedbackError;
+            statusUntil = System.currentTimeMillis() + FEEDBACK_MS;
+        }
+    }
+
+    private boolean isEditingSettingsTab() {
+        return activeTab == Tab.RULES || activeTab == Tab.TRACKING || activeTab == Tab.WORLD;
+    }
+
+    private static boolean isActiveState(String state) {
+        return "COUNTDOWN".equals(state) || "HEAD_START".equals(state) || "RUNNING".equals(state) || "PAUSED".equals(state);
+    }
+
+    private boolean confirmArmed(String action) {
+        return action.equals(confirmAction) && System.currentTimeMillis() <= confirmUntil;
+    }
+
+    /** First press arms the confirmation; a second press within a few seconds performs the action. */
+    private boolean confirmOrArm(String action) {
+        if (confirmArmed(action)) {
+            confirmAction = null;
+            return true;
+        }
+        confirmAction = action;
+        confirmUntil = System.currentTimeMillis() + CONFIRM_MS;
+        rebuild();
+        return false;
+    }
+
+    private TextFieldWidget makeField(int x, int y, int w, int maxLen, String text, final String hint, boolean editable) {
+        final TextFieldWidget f = new TextFieldWidget(this.textRenderer, x + 5, y + 4, w - 10, 10, LiteralText.EMPTY);
+        f.setHasBorder(false);
+        f.setMaxLength(maxLen);
+        f.setText(text == null ? "" : text);
+        f.setEditable(editable);
+        f.setEditableColor(0xE8EBF0);
+        f.setSuggestion(f.getText().isEmpty() ? hint : "");
+        f.setChangedListener(s -> f.setSuggestion(s.isEmpty() ? hint : ""));
+        fieldBoxes.add(new int[]{x, y, x + w, y + BTN_H});
+        this.addButton(f);
+        this.inputField = f;
+        return f;
+    }
+
+    // ------------------------------------------------------------------
+    // Toolbar (per tab, above the list)
+    // ------------------------------------------------------------------
+
+    private boolean hasToolbar(GuiSyncData data) {
+        switch (activeTab) {
+            case TEAMS:
+                return "LOBBY".equals(data.matchState);
+            case WORLD:
+                return true;
+            case PRESETS:
+                return data.canChangeSettings;
+            case HOSTS:
+                return data.isMainHost;
+            default:
+                return false;
+        }
+    }
+
+    private void buildToolbar(final GuiSyncData data) {
+        if (!hasToolbar(data)) {
+            return;
+        }
+        int x = px + 8;
+        int right = px + pw - 8;
+        int y = toolbarY;
+        boolean lobby = "LOBBY".equals(data.matchState);
+
         if (activeTab == Tab.TEAMS) {
-            buildTeamsBody(data, leftX, bodyW, bodyTop, visibleRows);
-        } else if (activeTab == Tab.GAMEPLAY) {
-            buildSettingsBody(data, getGameplayKeys(), false, leftX, bodyW, bodyTop, visibleRows);
-        } else if (activeTab == Tab.COMPASS_HUD) {
-            buildSettingsBody(data, COMPASS_HUD_KEYS, false, leftX, bodyW, bodyTop, visibleRows);
-        } else if (activeTab == Tab.WORLD) {
-            buildSettingsBody(data, WORLD_KEYS, true, leftX, bodyW, bodyTop, visibleRows);
-        } else if (activeTab == Tab.PRESETS) {
-            buildPresetsBody(data, leftX, bodyW, bodyTop, visibleRows);
-        } else if (activeTab == Tab.HOSTS) {
-            buildHostsBody(data, leftX, bodyW, bodyTop, visibleRows);
-        }
-    }
-
-    private void buildTeamsBody(final GuiSyncData data, int leftX, int bodyW, int bodyTop, int visibleRows) {
-        final boolean isLobby = "LOBBY".equals(data.matchState);
-        final boolean activeMatch = isActiveState(data.matchState);
-
-        List<Object> items = new ArrayList<Object>();
-        for (GuiSyncData.TeamRequestRow req : data.teamRequests) {
-            items.add(req);
-        }
-        for (GuiSyncData.PlayerRow p : data.players) {
-            items.add(p);
-        }
-
-        maxScroll = Math.max(0, items.size() - visibleRows);
-        if (scrollOffset > maxScroll) {
-            scrollOffset = maxScroll;
-        }
-
-        for (int i = 0; i < visibleRows; i++) {
-            int idx = scrollOffset + i;
-            if (idx >= items.size()) {
-                break;
-            }
-            int rowY = bodyTop + i * ROW_HEIGHT;
-            Object item = items.get(idx);
-            if (item instanceof GuiSyncData.TeamRequestRow) {
-                final GuiSyncData.TeamRequestRow req = (GuiSyncData.TeamRequestRow) item;
-                ButtonWidget acceptBtn = new ButtonWidget(leftX + bodyW - 60, rowY, 56, 18,
-                        new LiteralText("Accept"), new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        ClientNetworking.sendGuiAction("TEAM_ACCEPT", req.playerName, "", "");
-                    }
-                });
-                acceptBtn.active = data.canAssignTeams && isLobby;
-                this.addButton(acceptBtn);
-            } else if (item instanceof GuiSyncData.PlayerRow) {
-                final GuiSyncData.PlayerRow pr = (GuiSyncData.PlayerRow) item;
-                int btnX = leftX + bodyW - 114;
-                ButtonWidget rBtn = new ButtonWidget(btnX, rowY, 34, 18, new LiteralText("Run"),
-                        new ButtonWidget.PressAction() {
-                            @Override
-                            public void onPress(ButtonWidget button) {
-                                ClientNetworking.sendGuiAction("TEAM_SET", pr.name, "runner", "");
-                            }
-                        });
-                rBtn.active = data.canAssignTeams && isLobby && !"RUNNER".equals(pr.team);
-
-                ButtonWidget hBtn = new ButtonWidget(btnX + 36, rowY, 38, 18, new LiteralText("Hunt"),
-                        new ButtonWidget.PressAction() {
-                            @Override
-                            public void onPress(ButtonWidget button) {
-                                ClientNetworking.sendGuiAction("TEAM_SET", pr.name, "hunter", "");
-                            }
-                        });
-                boolean canMakeHunter = data.canAssignTeams && !"HUNTER".equals(pr.team)
-                        && (isLobby || (activeMatch && "SPECTATOR".equals(pr.team)));
-                hBtn.active = canMakeHunter;
-
-                ButtonWidget sBtn = new ButtonWidget(btnX + 76, rowY, 36, 18, new LiteralText("Spec"),
-                        new ButtonWidget.PressAction() {
-                            @Override
-                            public void onPress(ButtonWidget button) {
-                                ClientNetworking.sendGuiAction("TEAM_SET", pr.name, "spectator", "");
-                            }
-                        });
-                sBtn.active = data.canAssignTeams && isLobby && !"SPECTATOR".equals(pr.team);
-
-                this.addButton(rBtn);
-                this.addButton(hBtn);
-                this.addButton(sBtn);
-            }
-        }
-    }
-
-    private void buildSettingsBody(
-            final GuiSyncData data,
-            List<String> keys,
-            boolean includeStrongholdRow,
-            int leftX,
-            int bodyW,
-            int bodyTop,
-            int visibleRows
-    ) {
-        List<String> items = new ArrayList<String>();
-        if (includeStrongholdRow) {
-            items.add("__STRONGHOLD_ROW__");
-        }
-        items.addAll(keys);
-
-        maxScroll = Math.max(0, items.size() - visibleRows);
-        if (scrollOffset > maxScroll) {
-            scrollOffset = maxScroll;
-        }
-
-        for (int i = 0; i < visibleRows; i++) {
-            int idx = scrollOffset + i;
-            if (idx >= items.size()) {
-                break;
-            }
-            int rowY = bodyTop + i * ROW_HEIGHT;
-            final String key = items.get(idx);
-            if ("__STRONGHOLD_ROW__".equals(key)) {
-                ButtonWidget checkBtn = new ButtonWidget(leftX + bodyW - 104, rowY, 100, 18,
-                        new LiteralText("Check Stronghold"), new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        ClientNetworking.sendGuiAction("BORDER_CHECK", "", "", "");
-                    }
-                });
-                checkBtn.active = data.isMainHost || data.isCoHost;
-                this.addButton(checkBtn);
-                continue;
-            }
-
-            final SettingsRegistry.SettingEntry entry = SettingsRegistry.getEntry(key);
-            if (entry == null) {
-                continue;
-            }
-            final String curVal = data.settings.containsKey(key) ? data.settings.get(key) : "";
-            final boolean editable = data.settingsEditable && data.canChangeSettings
-                    && (!entry.isMainHostOnly() || data.isMainHost);
-
-            if (entry.getType() == SettingsRegistry.SettingType.BOOLEAN) {
-                boolean boolVal = "true".equalsIgnoreCase(curVal);
-                ButtonWidget toggle = new ButtonWidget(leftX + bodyW - 76, rowY, 72, 18,
-                        new LiteralText(boolVal ? "ON" : "OFF"), new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        ClientNetworking.sendGuiAction("SET_SETTING", key, boolVal ? "false" : "true", "");
-                    }
-                });
-                toggle.active = editable;
-                this.addButton(toggle);
-            } else if (entry.getType() == SettingsRegistry.SettingType.ENUM) {
-                ButtonWidget cycle = new ButtonWidget(leftX + bodyW - 124, rowY, 120, 18,
-                        new LiteralText(curVal), new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        List<String> suggestions = entry.getSuggestions();
-                        if (!suggestions.isEmpty()) {
-                            int pos = suggestions.indexOf(curVal);
-                            String next = suggestions.get((pos + 1) % suggestions.size());
-                            ClientNetworking.sendGuiAction("SET_SETTING", key, next, "");
-                        }
-                    }
-                });
-                cycle.active = editable;
-                this.addButton(cycle);
-            } else if (entry.getType() == SettingsRegistry.SettingType.OVERRIDES_MAP) {
-                ButtonWidget editBtn = new ButtonWidget(leftX + bodyW - 76, rowY, 72, 18,
-                        new LiteralText("Edit"), new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        editingSettingKey = key;
-                        draftInputText = "clear".equals(curVal) || "{}".equals(curVal) ? "" : curVal;
-                        init(client, width, height);
-                    }
-                });
-                editBtn.active = editable;
-                this.addButton(editBtn);
+            if (data.canAssignTeams) {
+                int labelW = this.textRenderer.getWidth(GuiText.tr("top-manhunt.gui.teams.runner_count")) + 6;
+                int sx = x + labelW;
+                this.addButton(new FlatButton(sx, y, 16, BTN_H, "-", FlatButton.Style.NORMAL, b -> {
+                    randomizeRunnerCount = Math.max(1, randomizeRunnerCount - 1);
+                    rebuild();
+                }).enabled(lobby && randomizeRunnerCount > 1));
+                this.addButton(new FlatButton(sx + 40, y, 16, BTN_H, "+", FlatButton.Style.NORMAL, b -> {
+                    randomizeRunnerCount = Math.min(99, randomizeRunnerCount + 1);
+                    rebuild();
+                }).enabled(lobby));
+                String shuffle = GuiText.tr("top-manhunt.gui.teams.randomize");
+                int bw = this.textRenderer.getWidth(shuffle) + 16;
+                this.addButton(new FlatButton(sx + 62, y, bw, BTN_H, shuffle, FlatButton.Style.NORMAL,
+                        b -> ClientNetworking.sendGuiAction("TEAM_RANDOMIZE", Integer.toString(randomizeRunnerCount), "", ""))
+                        .enabled(lobby)
+                        .tooltip(GuiText.tr("top-manhunt.gui.teams.randomize.tooltip", Integer.toString(randomizeRunnerCount))));
             } else {
-                // INTEGER or FLOAT: -, Edit, +
-                int stepX = leftX + bodyW - 118;
-                ButtonWidget minusBtn = new ButtonWidget(stepX, rowY, 20, 18, new LiteralText("-"),
-                        new ButtonWidget.PressAction() {
-                            @Override
-                            public void onPress(ButtonWidget button) {
-                                stepNumericSetting(key, curVal, entry.getType(), -1);
-                            }
-                        });
-                ButtonWidget editBtn = new ButtonWidget(stepX + 22, rowY, 70, 18, new LiteralText(curVal),
-                        new ButtonWidget.PressAction() {
-                            @Override
-                            public void onPress(ButtonWidget button) {
-                                editingSettingKey = key;
-                                draftInputText = curVal;
-                                init(client, width, height);
-                            }
-                        });
-                ButtonWidget plusBtn = new ButtonWidget(stepX + 94, rowY, 20, 18, new LiteralText("+"),
-                        new ButtonWidget.PressAction() {
-                            @Override
-                            public void onPress(ButtonWidget button) {
-                                stepNumericSetting(key, curVal, entry.getType(), 1);
-                            }
-                        });
-                minusBtn.active = editable;
-                editBtn.active = editable;
-                plusBtn.active = editable;
-                this.addButton(minusBtn);
-                this.addButton(editBtn);
-                this.addButton(plusBtn);
+                String run = GuiText.tr("top-manhunt.gui.teams.ask_runner");
+                String hunt = GuiText.tr("top-manhunt.gui.teams.ask_hunter");
+                int w1 = this.textRenderer.getWidth(run) + 16;
+                int w2 = this.textRenderer.getWidth(hunt) + 16;
+                int lx = right - w1 - w2 - 4;
+                this.addButton(new FlatButton(lx, y, w1, BTN_H, run, FlatButton.Style.NORMAL,
+                        b -> ClientNetworking.sendGuiAction("TEAM_REQUEST", "runner", "", "")).textColor(UiDraw.RUNNER));
+                this.addButton(new FlatButton(lx + w1 + 4, y, w2, BTN_H, hunt, FlatButton.Style.NORMAL,
+                        b -> ClientNetworking.sendGuiAction("TEAM_REQUEST", "hunter", "", "")).textColor(UiDraw.HUNTER));
             }
-        }
-    }
-
-    private void buildPresetsBody(final GuiSyncData data, int leftX, int bodyW, int bodyTop, int visibleRows) {
-        maxScroll = Math.max(0, data.presets.size() - visibleRows);
-        if (scrollOffset > maxScroll) {
-            scrollOffset = maxScroll;
-        }
-        for (int i = 0; i < visibleRows; i++) {
-            int idx = scrollOffset + i;
-            if (idx >= data.presets.size()) {
-                break;
+        } else if (activeTab == Tab.WORLD) {
+            if (data.isMainHost || data.isCoHost) {
+                String check = GuiText.tr("top-manhunt.gui.world.check");
+                int bw = this.textRenderer.getWidth(check) + 16;
+                this.addButton(new FlatButton(right - bw, y, bw, BTN_H, check, FlatButton.Style.NORMAL,
+                        b -> ClientNetworking.sendGuiAction("BORDER_CHECK", "", "", ""))
+                        .tooltip(GuiText.tr("top-manhunt.gui.world.check.tooltip")));
             }
-            int rowY = bodyTop + i * ROW_HEIGHT;
-            final String presetName = data.presets.get(idx);
-
-            ButtonWidget loadBtn = new ButtonWidget(leftX + bodyW - 104, rowY, 48, 18,
-                    new LiteralText("Load"), new ButtonWidget.PressAction() {
-                @Override
-                public void onPress(ButtonWidget button) {
-                    ClientNetworking.sendGuiAction("PRESET_LOAD", presetName, "", "");
-                }
-            });
-            loadBtn.active = data.canChangeSettings && data.settingsEditable;
-
-            ButtonWidget delBtn = new ButtonWidget(leftX + bodyW - 52, rowY, 48, 18,
-                    new LiteralText("Delete"), new ButtonWidget.PressAction() {
-                @Override
-                public void onPress(ButtonWidget button) {
-                    ClientNetworking.sendGuiAction("PRESET_DELETE", presetName, "", "");
-                }
-            });
-            delBtn.active = data.canChangeSettings;
-
-            this.addButton(loadBtn);
-            this.addButton(delBtn);
-        }
-    }
-
-    private void buildHostsBody(final GuiSyncData data, int leftX, int bodyW, int bodyTop, int visibleRows) {
-        // First item is Main Host info row, rest are CoHostRows
-        int totalRows = 1 + data.coHosts.size();
-        maxScroll = Math.max(0, totalRows - visibleRows);
-        if (scrollOffset > maxScroll) {
-            scrollOffset = maxScroll;
-        }
-        for (int i = 0; i < visibleRows; i++) {
-            int idx = scrollOffset + i;
-            if (idx >= totalRows) {
-                break;
-            }
-            if (idx == 0) {
-                continue; // Main Host header rendered in paint
-            }
-            int rowY = bodyTop + i * ROW_HEIGHT;
-            final GuiSyncData.CoHostRow ch = data.coHosts.get(idx - 1);
-            int rightX = leftX + bodyW - 208;
-            addCoHostPermBtn(rightX, rowY, 32, "Set", ch.name, "changeSettings", ch.changeSettings, data.isMainHost);
-            addCoHostPermBtn(rightX + 34, rowY, 34, "Team", ch.name, "assignTeams", ch.assignTeams, data.isMainHost);
-            addCoHostPermBtn(rightX + 70, rowY, 36, "Start", ch.name, "startMatch", ch.startMatch, data.isMainHost);
-            addCoHostPermBtn(rightX + 108, rowY, 36, "Pause", ch.name, "pauseResume", ch.pauseResume, data.isMainHost);
-            addCoHostPermBtn(rightX + 146, rowY, 36, "Reset", ch.name, "reset", ch.reset, data.isMainHost);
-            ButtonWidget remBtn = new ButtonWidget(rightX + 184, rowY, 22, 18, new LiteralText("X"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            ClientNetworking.sendGuiAction("COHOST_REMOVE", ch.name, "", "");
-                        }
-                    });
-            remBtn.active = data.isMainHost;
-            this.addButton(remBtn);
-        }
-    }
-
-    private void addCoHostPermBtn(
-            int x,
-            int y,
-            int w,
-            String shortLabel,
-            final String playerName,
-            final String permKey,
-            final boolean current,
-            boolean isMainHost
-    ) {
-        String prefix = current ? "+" : "-";
-        ButtonWidget btn = new ButtonWidget(x, y, w, 18, new LiteralText(prefix + shortLabel),
-                new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        ClientNetworking.sendGuiAction("COHOST_PERM", playerName, permKey, current ? "false" : "true");
-                    }
-                });
-        btn.active = isMainHost;
-        this.addButton(btn);
-    }
-
-    private void buildInputActionBar(final GuiSyncData data, int leftX, int panelW, int y) {
-        boolean isLobby = "LOBBY".equals(data.matchState);
-        if (activeTab == Tab.TEAMS) {
-            ButtonWidget reqRun = new ButtonWidget(leftX, y, 88, 18, new LiteralText("Req Runner"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            ClientNetworking.sendGuiAction("TEAM_REQUEST", "runner", "", "");
-                        }
-                    });
-            reqRun.active = isLobby;
-            ButtonWidget reqHunt = new ButtonWidget(leftX + 92, y, 88, 18, new LiteralText("Req Hunter"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            ClientNetworking.sendGuiAction("TEAM_REQUEST", "hunter", "", "");
-                        }
-                    });
-            reqHunt.active = isLobby;
-            this.addButton(reqRun);
-            this.addButton(reqHunt);
-
-            int randX = leftX + panelW - 134;
-            ButtonWidget decRand = new ButtonWidget(randX, y, 18, 18, new LiteralText("-"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            if (randomizeRunnerCount > 1) {
-                                randomizeRunnerCount--;
-                                init(client, width, height);
-                            }
-                        }
-                    });
-            decRand.active = data.canAssignTeams && isLobby && randomizeRunnerCount > 1;
-            ButtonWidget incRand = new ButtonWidget(randX + 20, y, 18, 18, new LiteralText("+"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            randomizeRunnerCount++;
-                            init(client, width, height);
-                        }
-                    });
-            incRand.active = data.canAssignTeams && isLobby;
-            ButtonWidget randBtn = new ButtonWidget(randX + 42, y, 92, 18,
-                    new LiteralText("Randomize (" + randomizeRunnerCount + "R)"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            ClientNetworking.sendGuiAction("TEAM_RANDOMIZE", Integer.toString(randomizeRunnerCount), "", "");
-                        }
-                    });
-            randBtn.active = data.canAssignTeams && isLobby;
-            this.addButton(decRand);
-            this.addButton(incRand);
-            this.addButton(randBtn);
-        } else if ((activeTab == Tab.GAMEPLAY || activeTab == Tab.COMPASS_HUD || activeTab == Tab.WORLD)
-                && editingSettingKey != null) {
-            int fieldX = leftX + 125;
-            int fieldW = Math.max(80, panelW - 225);
-            this.inputField = new TextFieldWidget(this.textRenderer, fieldX, y, fieldW, 18, new LiteralText(""));
-            this.inputField.setMaxLength(128);
-            this.inputField.setText(draftInputText);
-            this.inputField.setFocusUnlocked(true);
-            this.addButton(this.inputField);
-            this.setFocused(this.inputField);
-            this.inputField.setSelected(true);
-
-            ButtonWidget applyBtn = new ButtonWidget(fieldX + fieldW + 4, y, 48, 18, new LiteralText("Apply"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            submitActiveInput();
-                        }
-                    });
-            ButtonWidget cancelBtn = new ButtonWidget(fieldX + fieldW + 54, y, 42, 18, new LiteralText("Cancel"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            editingSettingKey = null;
-                            draftInputText = "";
-                            init(client, width, height);
-                        }
-                    });
-            this.addButton(applyBtn);
-            this.addButton(cancelBtn);
         } else if (activeTab == Tab.PRESETS) {
-            int fieldW = Math.max(100, panelW - 102);
-            this.inputField = new TextFieldWidget(this.textRenderer, leftX, y, fieldW, 18, new LiteralText(""));
-            this.inputField.setMaxLength(64);
-            this.inputField.setText(draftInputText);
-            this.inputField.setSuggestion("preset_name");
-            this.inputField.setEditable(data.canChangeSettings);
-            this.addButton(this.inputField);
-
-            ButtonWidget saveBtn = new ButtonWidget(leftX + fieldW + 4, y, 96, 18, new LiteralText("Save Preset"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            submitActiveInput();
-                        }
-                    });
-            saveBtn.active = data.canChangeSettings;
-            this.addButton(saveBtn);
+            String save = GuiText.tr("top-manhunt.gui.presets.save");
+            int bw = this.textRenderer.getWidth(save) + 16;
+            int fw = right - x - bw - 4;
+            makeField(x, y, fw, 64, draftText, GuiText.tr("top-manhunt.gui.presets.name_hint"), true);
+            this.addButton(new FlatButton(right - bw, y, bw, BTN_H, save, FlatButton.Style.PRIMARY, b -> submitToolbarInput()));
         } else if (activeTab == Tab.HOSTS) {
-            int fieldW = Math.max(90, panelW - 178);
-            this.inputField = new TextFieldWidget(this.textRenderer, leftX, y, fieldW, 18, new LiteralText(""));
-            this.inputField.setMaxLength(32);
-            this.inputField.setText(draftInputText);
-            this.inputField.setSuggestion("player_name");
-            this.inputField.setEditable(data.isMainHost);
-            this.addButton(this.inputField);
-
-            ButtonWidget addBtn = new ButtonWidget(leftX + fieldW + 4, y, 84, 18, new LiteralText("Add Co-Host"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            if (inputField != null && !inputField.getText().trim().isEmpty()) {
-                                String target = inputField.getText().trim();
-                                draftInputText = "";
-                                ClientNetworking.sendGuiAction("COHOST_ADD", target, "", "");
-                            }
-                        }
-                    });
-            addBtn.active = data.isMainHost;
-
-            ButtonWidget transferBtn = new ButtonWidget(leftX + fieldW + 90, y, 84, 18, new LiteralText("Make Main"),
-                    new ButtonWidget.PressAction() {
-                        @Override
-                        public void onPress(ButtonWidget button) {
-                            if (inputField != null && !inputField.getText().trim().isEmpty()) {
-                                String target = inputField.getText().trim();
-                                draftInputText = "";
-                                ClientNetworking.sendGuiAction("HOST_TRANSFER", target, "", "");
-                            }
-                        }
-                    });
-            transferBtn.active = data.isMainHost;
-            this.addButton(addBtn);
-            this.addButton(transferBtn);
-        }
-    }
-
-    private void buildFooterBar(final GuiSyncData data, int leftX, int panelW, int y) {
-        String state = data == null ? "LOBBY" : data.matchState;
-        boolean isLobby = "LOBBY".equals(state);
-        boolean isPaused = "PAUSED".equals(state);
-        final boolean activeMatch = isActiveState(state);
-
-        ButtonWidget startBtn = new ButtonWidget(leftX, y, 48, 18, new LiteralText("Start"),
-                new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        ClientNetworking.sendGuiAction("START", "", "", "");
-                    }
-                });
-        startBtn.active = data != null && isLobby && data.canStartMatch;
-
-        ButtonWidget pauseResumeBtn = new ButtonWidget(leftX + 51, y, 56, 18,
-                new LiteralText(isPaused ? "Resume" : "Pause"), new ButtonWidget.PressAction() {
-            @Override
-            public void onPress(ButtonWidget button) {
-                ClientNetworking.sendGuiAction(isPaused ? "RESUME" : "PAUSE", "", "", "");
-            }
-        });
-        pauseResumeBtn.active = data != null && data.canPauseResume
-                && (isPaused || "COUNTDOWN".equals(state) || "HEAD_START".equals(state) || "RUNNING".equals(state));
-
-        ButtonWidget endBtn = new ButtonWidget(leftX + 110, y, 42, 18, new LiteralText("End"),
-                new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        ClientNetworking.sendGuiAction("END", "", "", "");
-                    }
-                });
-        endBtn.active = data != null && activeMatch && data.canEndMatch;
-
-        boolean confirmArmed = resetConfirmExpiresMs > 0L && System.currentTimeMillis() <= resetConfirmExpiresMs;
-        ButtonWidget resetBtn = new ButtonWidget(leftX + 155, y, 64, 18,
-                new LiteralText(confirmArmed ? "Confirm?" : "Reset"), new ButtonWidget.PressAction() {
-            @Override
-            public void onPress(ButtonWidget button) {
-                if (activeMatch && !(resetConfirmExpiresMs > 0L && System.currentTimeMillis() <= resetConfirmExpiresMs)) {
-                    resetConfirmExpiresMs = System.currentTimeMillis() + 5000L;
-                    init(client, width, height);
+            String add = GuiText.tr("top-manhunt.gui.hosts.add");
+            boolean armed = confirmArmed("transfer");
+            String transfer = GuiText.tr(armed ? "top-manhunt.gui.confirm" : "top-manhunt.gui.hosts.transfer");
+            int w1 = this.textRenderer.getWidth(add) + 16;
+            int w2 = Math.max(this.textRenderer.getWidth(GuiText.tr("top-manhunt.gui.hosts.transfer")),
+                    this.textRenderer.getWidth(GuiText.tr("top-manhunt.gui.confirm"))) + 16;
+            int fw = right - x - w1 - w2 - 8;
+            makeField(x, y, fw, 16, draftText, GuiText.tr("top-manhunt.gui.hosts.name_hint"), true);
+            this.addButton(new FlatButton(right - w1 - w2 - 4, y, w1, BTN_H, add, FlatButton.Style.PRIMARY, b -> submitToolbarInput()));
+            this.addButton(new FlatButton(right - w2, y, w2, BTN_H, transfer,
+                    armed ? FlatButton.Style.DANGER : FlatButton.Style.NORMAL, b -> {
+                String target = inputField == null ? "" : inputField.getText().trim();
+                if (target.isEmpty()) {
                     return;
                 }
-                resetConfirmExpiresMs = 0L;
-                ClientNetworking.sendGuiAction("RESET", "", "", "");
-            }
-        });
-        resetBtn.active = data != null && !isLobby && data.canReset;
-
-        ButtonWidget hudOptBtn = new ButtonWidget(leftX + panelW - 126, y, 78, 18, new LiteralText("HUD Options"),
-                new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        if (client != null) {
-                            client.openScreen(new ClientOptionsScreen(ManhuntMainScreen.this));
-                        }
-                    }
-                });
-
-        ButtonWidget closeBtn = new ButtonWidget(leftX + panelW - 44, y, 44, 18, new LiteralText("Close"),
-                new ButtonWidget.PressAction() {
-                    @Override
-                    public void onPress(ButtonWidget button) {
-                        onClose();
-                    }
-                });
-
-        this.addButton(startBtn);
-        this.addButton(pauseResumeBtn);
-        this.addButton(endBtn);
-        this.addButton(resetBtn);
-        this.addButton(hudOptBtn);
-        this.addButton(closeBtn);
-    }
-
-    private void stepNumericSetting(
-            String key,
-            String curVal,
-            SettingsRegistry.SettingType type,
-            int direction
-    ) {
-        int multiplier = Screen.hasShiftDown() ? 10 : 1;
-        if (type == SettingsRegistry.SettingType.FLOAT) {
-            try {
-                float f = Float.parseFloat(curVal);
-                float next = Math.round((f + direction * 0.5f * multiplier) * 10.0f) / 10.0f;
-                ClientNetworking.sendGuiAction("SET_SETTING", key, Float.toString(next), "");
-            } catch (NumberFormatException ignored) {
-            }
-            return;
-        }
-        try {
-            int val = Integer.parseInt(curVal);
-            int baseStep = (key.startsWith("center.") || "border.size".equals(key) || "border.nether.customSize".equals(key))
-                    ? 100
-                    : 1;
-            int next = val + direction * baseStep * multiplier;
-            ClientNetworking.sendGuiAction("SET_SETTING", key, Integer.toString(next), "");
-        } catch (NumberFormatException ignored) {
+                draftText = target;
+                if (confirmOrArm("transfer")) {
+                    draftText = "";
+                    ClientNetworking.sendGuiAction("HOST_TRANSFER", target, "", "");
+                }
+            }).tooltip(GuiText.tr("top-manhunt.gui.hosts.transfer.tooltip")));
         }
     }
 
-    private void submitActiveInput() {
-        if (this.inputField == null) {
+    private void submitToolbarInput() {
+        if (inputField == null) {
             return;
         }
-        String text = this.inputField.getText().trim();
-        if ((activeTab == Tab.GAMEPLAY || activeTab == Tab.COMPASS_HUD || activeTab == Tab.WORLD)
-                && editingSettingKey != null) {
-            String key = editingSettingKey;
-            editingSettingKey = null;
-            draftInputText = "";
-            ClientNetworking.sendGuiAction("SET_SETTING", key, text, "");
-        } else if (activeTab == Tab.PRESETS && !text.isEmpty()) {
-            draftInputText = "";
+        String text = inputField.getText().trim();
+        if (text.isEmpty()) {
+            return;
+        }
+        draftText = "";
+        if (activeTab == Tab.PRESETS) {
             ClientNetworking.sendGuiAction("PRESET_SAVE", text, "", "");
-        } else if (activeTab == Tab.HOSTS && !text.isEmpty()) {
-            draftInputText = "";
+        } else if (activeTab == Tab.HOSTS) {
             ClientNetworking.sendGuiAction("COHOST_ADD", text, "", "");
         }
     }
 
-    @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double amount) {
-        if (amount > 0 && scrollOffset > 0) {
-            scrollOffset--;
-            refreshFromSync();
+    // ------------------------------------------------------------------
+    // Footer: match controls + navigation
+    // ------------------------------------------------------------------
+
+    private void addFooter(final GuiSyncData data) {
+        int x = px + 8;
+        int right = px + pw - 8;
+        int y = footerY;
+
+        String done = GuiText.tr("top-manhunt.gui.done");
+        String hudLayout = GuiText.tr("top-manhunt.gui.hud_layout");
+        int dw = Math.max(50, this.textRenderer.getWidth(done) + 16);
+        int hw = this.textRenderer.getWidth(hudLayout) + 16;
+        this.addButton(new FlatButton(right - dw, y, dw, BTN_H, done, FlatButton.Style.NORMAL, b -> onClose()));
+        this.addButton(new FlatButton(right - dw - hw - 4, y, hw, BTN_H, hudLayout, FlatButton.Style.NORMAL, b -> {
+            if (client != null) {
+                client.openScreen(new ClientOptionsScreen(ManhuntMainScreen.this));
+            }
+        }).tooltip(GuiText.tr("top-manhunt.gui.hud_layout.tooltip")));
+
+        if (data == null) {
+            return;
+        }
+        String state = data.matchState;
+        boolean lobby = "LOBBY".equals(state);
+        boolean paused = "PAUSED".equals(state);
+        boolean active = isActiveState(state);
+
+        if (lobby && data.canStartMatch) {
+            x = footerButton(x, y, GuiText.tr("top-manhunt.gui.match.start"), FlatButton.Style.PRIMARY, true,
+                    () -> ClientNetworking.sendGuiAction("START", "", "", ""),
+                    GuiText.tr("top-manhunt.gui.match.start.tooltip"));
+        }
+        if (active && data.canPauseResume) {
+            x = footerButton(x, y, GuiText.tr(paused ? "top-manhunt.gui.match.resume" : "top-manhunt.gui.match.pause"),
+                    paused ? FlatButton.Style.PRIMARY : FlatButton.Style.NORMAL, true,
+                    () -> ClientNetworking.sendGuiAction(paused ? "RESUME" : "PAUSE", "", "", ""), null);
+        }
+        if (active && data.canEndMatch) {
+            boolean armed = confirmArmed("end");
+            x = footerButton(x, y, GuiText.tr(armed ? "top-manhunt.gui.confirm" : "top-manhunt.gui.match.end"),
+                    FlatButton.Style.DANGER, true, () -> {
+                        if (confirmOrArm("end")) {
+                            ClientNetworking.sendGuiAction("END", "", "", "");
+                        }
+                    }, GuiText.tr("top-manhunt.gui.match.end.tooltip"));
+        }
+        if (!lobby && data.canReset) {
+            boolean armed = confirmArmed("reset");
+            final boolean needsConfirm = active;
+            x = footerButton(x, y, GuiText.tr(armed ? "top-manhunt.gui.confirm"
+                            : (active ? "top-manhunt.gui.match.reset" : "top-manhunt.gui.match.back_to_lobby")),
+                    active ? FlatButton.Style.DANGER : FlatButton.Style.PRIMARY, true, () -> {
+                        if (!needsConfirm || confirmOrArm("reset")) {
+                            ClientNetworking.sendGuiAction("RESET", "", "", "");
+                        }
+                    }, GuiText.tr("top-manhunt.gui.match.reset.tooltip"));
+        }
+    }
+
+    private int footerButton(int x, int y, String label, FlatButton.Style style, boolean enabled, final Runnable action, String tooltip) {
+        int w = Math.max(56, this.textRenderer.getWidth(label) + 18);
+        FlatButton b = new FlatButton(x, y, w, BTN_H, label, style, btn -> action.run()).enabled(enabled);
+        if (tooltip != null) {
+            b.tooltip(tooltip);
+        }
+        this.addButton(b);
+        return x + w + 4;
+    }
+
+    // ------------------------------------------------------------------
+    // Rows
+    // ------------------------------------------------------------------
+
+    private abstract class Row {
+        /** Adds this row's widgets; only called for rows inside the visible window. */
+        void build(int x, int y, int w) {
+        }
+
+        abstract void draw(MatrixStack m, int x, int y, int w, boolean hovered);
+
+        /** Tooltip shown when hovering the row's label area, or null. */
+        List<StringRenderable> tooltip() {
+            return null;
+        }
+
+        boolean hoverable() {
+            return false;
+        }
+    }
+
+    private final class HeaderRow extends Row {
+        final String title;
+        final String count;
+        final int color;
+
+        HeaderRow(String title, String count, int color) {
+            this.title = title;
+            this.count = count;
+            this.color = color;
+        }
+
+        @Override
+        void draw(MatrixStack m, int x, int y, int w, boolean hovered) {
+            int ty = y + ROW_H - 12;
+            String t = title.toUpperCase(Locale.ROOT);
+            textRenderer.drawWithShadow(m, t, x + 2, ty, color);
+            int lineStart = x + 2 + textRenderer.getWidth(t) + 6;
+            if (count != null && !count.isEmpty()) {
+                textRenderer.drawWithShadow(m, count, lineStart, ty, UiDraw.DIM);
+                lineStart += textRenderer.getWidth(count) + 6;
+            }
+            if (lineStart < x + w) {
+                UiDraw.hLine(m, lineStart, x + w, ty + 4, UiDraw.DIVIDER);
+            }
+        }
+    }
+
+    private final class TextRow extends Row {
+        final String text;
+        final int color;
+
+        TextRow(String text, int color) {
+            this.text = text;
+            this.color = color;
+        }
+
+        @Override
+        void draw(MatrixStack m, int x, int y, int w, boolean hovered) {
+            textRenderer.drawWithShadow(m, textRenderer.trimToWidth(text, w - 8), x + 6, y + 6, color);
+        }
+    }
+
+    private void drawPlayerIdentity(MatrixStack m, String name, int x, int y, boolean dimmed, int nameColor, String suffix, int suffixColor) {
+        UiDraw.face(m, name, x + 4, y + 4, 12, dimmed);
+        textRenderer.drawWithShadow(m, name, x + 21, y + 6, nameColor);
+        int after = x + 21 + textRenderer.getWidth(name) + 6;
+        if (suffix != null && !suffix.isEmpty()) {
+            textRenderer.drawWithShadow(m, suffix, after, y + 6, suffixColor);
+        }
+    }
+
+    private String selfName() {
+        return client != null && client.player != null ? client.player.getGameProfile().getName() : "";
+    }
+
+    private final class PlayerRowView extends Row {
+        final GuiSyncData data;
+        final GuiSyncData.PlayerRow p;
+
+        PlayerRowView(GuiSyncData data, GuiSyncData.PlayerRow p) {
+            this.data = data;
+            this.p = p;
+        }
+
+        @Override
+        boolean hoverable() {
             return true;
         }
-        if (amount < 0 && scrollOffset < maxScroll) {
-            scrollOffset++;
+
+        @Override
+        void build(int x, int y, int w) {
+            if (!data.canAssignTeams) {
+                return;
+            }
+            boolean lobby = "LOBBY".equals(data.matchState);
+            boolean active = isActiveState(data.matchState);
+            String[] teams = {"RUNNER", "HUNTER", "SPECTATOR"};
+            int segW = 58;
+            int sx = x + w - segW * 3 - 4;
+            for (int i = 0; i < teams.length; i++) {
+                final String team = teams[i];
+                boolean current = team.equals(p.team);
+                boolean allowed = !current && (lobby || (active && "HUNTER".equals(team) && "SPECTATOR".equals(p.team)));
+                FlatButton b = new FlatButton(sx + i * (segW + 2), y + 2, segW, BTN_H, GuiText.teamLabel(team),
+                        FlatButton.Style.SEGMENT,
+                        btn -> ClientNetworking.sendGuiAction("TEAM_SET", p.name, team.toLowerCase(Locale.ROOT), ""))
+                        .selected(current).accent(UiDraw.teamColor(team)).enabled(allowed);
+                if (!current && !allowed && !lobby) {
+                    b.tooltip(GuiText.tr("top-manhunt.gui.teams.locked_tooltip"));
+                }
+                addButton(b);
+            }
+        }
+
+        @Override
+        void draw(MatrixStack m, int x, int y, int w, boolean hovered) {
+            boolean self = p.name.equals(selfName());
+            String suffix;
+            int suffixColor = UiDraw.DIM;
+            if (p.eliminated) {
+                suffix = GuiText.tr("top-manhunt.gui.player.eliminated");
+                suffixColor = UiDraw.HUNTER;
+            } else if (!p.online) {
+                suffix = GuiText.tr("top-manhunt.gui.player.offline");
+            } else if (self) {
+                suffix = GuiText.tr("top-manhunt.gui.player.you");
+            } else {
+                suffix = "";
+            }
+            drawPlayerIdentity(m, p.name, x, y, !p.online || p.eliminated,
+                    p.eliminated ? UiDraw.DIM : (self ? UiDraw.ACCENT : UiDraw.TEXT), suffix, suffixColor);
+            if ("RUNNER".equals(p.team) && p.lives >= 0 && !p.eliminated) {
+                int lx = x + 21 + textRenderer.getWidth(p.name) + 6 + (suffix.isEmpty() ? 0 : textRenderer.getWidth(suffix) + 8);
+                UiDraw.heart(m, lx, y + 5, true);
+                textRenderer.drawWithShadow(m, "×" + p.lives, lx + 10, y + 6, UiDraw.TEXT);
+            }
+        }
+    }
+
+    private final class RequestRowView extends Row {
+        final GuiSyncData data;
+        final GuiSyncData.TeamRequestRow r;
+
+        RequestRowView(GuiSyncData data, GuiSyncData.TeamRequestRow r) {
+            this.data = data;
+            this.r = r;
+        }
+
+        @Override
+        boolean hoverable() {
+            return true;
+        }
+
+        @Override
+        void build(int x, int y, int w) {
+            if (data.canAssignTeams) {
+                String accept = GuiText.tr("top-manhunt.gui.teams.accept");
+                int bw = textRenderer.getWidth(accept) + 18;
+                addButton(new FlatButton(x + w - bw - 4, y + 2, bw, BTN_H, accept, FlatButton.Style.PRIMARY,
+                        b -> ClientNetworking.sendGuiAction("TEAM_ACCEPT", r.playerName, "", ""))
+                        .enabled("LOBBY".equals(data.matchState)));
+            }
+        }
+
+        @Override
+        void draw(MatrixStack m, int x, int y, int w, boolean hovered) {
+            String wants = GuiText.tr("top-manhunt.gui.teams.wants_to_join");
+            drawPlayerIdentity(m, r.playerName, x, y, false, UiDraw.TEXT, wants, UiDraw.MUTED);
+            int tx = x + 21 + textRenderer.getWidth(r.playerName) + 6 + textRenderer.getWidth(wants) + 4;
+            textRenderer.drawWithShadow(m, GuiText.teamLabel(r.requestedTeam), tx, y + 6, UiDraw.teamColor(r.requestedTeam));
+        }
+    }
+
+    private final class SettingRow extends Row {
+        final GuiSyncData data;
+        final String key;
+        final SettingsRegistry.SettingEntry entry;
+        final String raw;
+        final boolean editable;
+
+        SettingRow(GuiSyncData data, String key) {
+            this.data = data;
+            this.key = key;
+            this.entry = SettingsRegistry.getEntry(key);
+            this.raw = data.settings.containsKey(key) ? data.settings.get(key) : "";
+            this.editable = data.settingsEditable && data.canChangeSettings
+                    && (entry == null || !entry.isMainHostOnly() || data.isMainHost);
+        }
+
+        @Override
+        boolean hoverable() {
+            return true;
+        }
+
+        @Override
+        void build(int x, int y, int w) {
+            if (entry == null) {
+                return;
+            }
+            int cx = x + w - CTRL_W - 4;
+            int by = y + 2;
+            boolean editingThis = key.equals(editingKey) && editable;
+
+            switch (entry.getType()) {
+                case BOOLEAN: {
+                    boolean on = "true".equalsIgnoreCase(raw);
+                    int half = (CTRL_W - 2) / 2;
+                    addButton(new FlatButton(cx, by, half, BTN_H, GuiText.onOff(true), FlatButton.Style.SEGMENT,
+                            b -> ClientNetworking.sendGuiAction("SET_SETTING", key, "true", ""))
+                            .selected(on).accent(UiDraw.OK).enabled(editable && !on));
+                    addButton(new FlatButton(cx + half + 2, by, half, BTN_H, GuiText.onOff(false), FlatButton.Style.SEGMENT,
+                            b -> ClientNetworking.sendGuiAction("SET_SETTING", key, "false", ""))
+                            .selected(!on).accent(UiDraw.MUTED).enabled(editable && on));
+                    break;
+                }
+                case ENUM: {
+                    List<String> options = entry.getSuggestions();
+                    if (!buildEnumSegments(options, cx, by)) {
+                        if (editable) {
+                            addButton(new FlatButton(cx, by, CTRL_W, BTN_H, GuiText.enumLabel(raw) + "  ▸",
+                                    FlatButton.Style.NORMAL, b -> cycleEnum(options, Screen.hasShiftDown() ? -1 : 1))
+                                    .tooltip(GuiText.tr("top-manhunt.gui.tooltip.cycle")));
+                        }
+                    }
+                    break;
+                }
+                case OVERRIDES_MAP: {
+                    if (editingThis) {
+                        int fx = x + 4;
+                        int fw = w - 8 - 2 * 46 - 4;
+                        makeField(fx, by, fw, 128, draftText, GuiText.tr("top-manhunt.gui.overrides_hint"), true);
+                        addEditButtons(fx + fw + 4, by);
+                    } else if (editable) {
+                        addButton(new FlatButton(cx, by, CTRL_W, BTN_H, GuiText.tr("top-manhunt.gui.edit"),
+                                FlatButton.Style.NORMAL, b -> startEditing(key, GuiText.overridesForEditing(raw))));
+                    }
+                    break;
+                }
+                case INTEGER:
+                case FLOAT:
+                default: {
+                    if (editingThis) {
+                        int fw = CTRL_W - 2 * 30 - 4;
+                        int fx = x + w - 4 - 60 - 4 - fw;
+                        makeField(fx, by, fw, 16, draftText, "", true);
+                        addEditButtons(fx + fw + 4, by, 30);
+                    } else if (editable) {
+                        addButton(new FlatButton(cx, by, 18, BTN_H, "-", FlatButton.Style.NORMAL, b -> step(-1)));
+                        addButton(new FlatButton(cx + 20, by, CTRL_W - 40, BTN_H, GuiText.formatValue(key, raw),
+                                FlatButton.Style.NORMAL, b -> startEditing(key, raw))
+                                .tooltip(GuiText.tr("top-manhunt.gui.tooltip.click_to_type")));
+                        addButton(new FlatButton(cx + CTRL_W - 18, by, 18, BTN_H, "+", FlatButton.Style.NORMAL, b -> step(1)));
+                    }
+                    break;
+                }
+            }
+        }
+
+        private void addEditButtons(int x, int y) {
+            addEditButtons(x, y, 46);
+        }
+
+        private void addEditButtons(int x, int y, int bw) {
+            addButton(new FlatButton(x, y, bw, BTN_H, GuiText.tr("top-manhunt.gui.apply"), FlatButton.Style.PRIMARY,
+                    b -> applyEdit()));
+            addButton(new FlatButton(x + bw + 2, y, bw, BTN_H, GuiText.tr("top-manhunt.gui.cancel"), FlatButton.Style.NORMAL,
+                    b -> cancelEdit()));
+        }
+
+        /** Segmented buttons when every option label fits; returns false to fall back to a cycle button. */
+        private boolean buildEnumSegments(List<String> options, int cx, int by) {
+            if (options.isEmpty() || options.size() > 4) {
+                return false;
+            }
+            List<String> labels = new ArrayList<String>();
+            int total = 0;
+            for (String o : options) {
+                String shortKey = "top-manhunt.enum." + o.toLowerCase(Locale.ROOT) + ".short";
+                String label = GuiText.has(shortKey) ? GuiText.tr(shortKey) : GuiText.enumLabel(o);
+                labels.add(label);
+                total += textRenderer.getWidth(label) + 8;
+            }
+            int gaps = (options.size() - 1) * 2;
+            if (total + gaps > CTRL_W) {
+                return false;
+            }
+            int extra = (CTRL_W - gaps - total) / options.size();
+            int sx = cx;
+            for (int i = 0; i < options.size(); i++) {
+                final String opt = options.get(i);
+                int sw = textRenderer.getWidth(labels.get(i)) + 8 + extra;
+                if (i == options.size() - 1) {
+                    sw = cx + CTRL_W - sx;
+                }
+                boolean sel = opt.equalsIgnoreCase(raw);
+                addButton(new FlatButton(sx, by, sw, BTN_H, labels.get(i), FlatButton.Style.SEGMENT,
+                        b -> ClientNetworking.sendGuiAction("SET_SETTING", key, opt, ""))
+                        .selected(sel).accent(UiDraw.ACCENT).enabled(editable && !sel)
+                        .tooltip(GuiText.enumLabel(opt)));
+                sx += sw + 2;
+            }
+            return true;
+        }
+
+        private void cycleEnum(List<String> options, int dir) {
+            if (options.isEmpty()) {
+                return;
+            }
+            int pos = 0;
+            for (int i = 0; i < options.size(); i++) {
+                if (options.get(i).equalsIgnoreCase(raw)) {
+                    pos = i;
+                }
+            }
+            String next = options.get(((pos + dir) % options.size() + options.size()) % options.size());
+            ClientNetworking.sendGuiAction("SET_SETTING", key, next, "");
+        }
+
+        private void step(int dir) {
+            int mult = Screen.hasShiftDown() ? 10 : 1;
+            double min = entry.getMin();
+            double max = entry.getMax();
+            if (entry.getType() == SettingsRegistry.SettingType.FLOAT) {
+                try {
+                    double v = Double.parseDouble(raw) + dir * 0.5 * mult;
+                    v = clampRange(Math.round(v * 10.0) / 10.0, min, max);
+                    ClientNetworking.sendGuiAction("SET_SETTING", key, String.format(Locale.ROOT, "%.1f", Double.valueOf(v)), "");
+                } catch (NumberFormatException ignored) {
+                }
+                return;
+            }
+            try {
+                long v = Long.parseLong(raw.trim()) + (long) dir * stepFor(key) * mult;
+                v = (long) clampRange(v, min, max);
+                ClientNetworking.sendGuiAction("SET_SETTING", key, Long.toString(v), "");
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        @Override
+        void draw(MatrixStack m, int x, int y, int w, boolean hovered) {
+            boolean editingThis = key.equals(editingKey) && editable;
+            if (editingThis && entry != null && entry.getType() == SettingsRegistry.SettingType.OVERRIDES_MAP) {
+                return; // the field spans the row
+            }
+            int labelMax = w - CTRL_W - 20;
+            String label = GuiText.settingLabel(key);
+            textRenderer.drawWithShadow(m, textRenderer.trimToWidth(label, labelMax), x + 6, y + 6, UiDraw.TEXT);
+            if (entry != null && entry.isMainHostOnly()) {
+                int lw = Math.min(labelMax, textRenderer.getWidth(label));
+                String tag = GuiText.tr("top-manhunt.gui.tag.main_host");
+                int tx = x + 6 + lw + 6;
+                int tw = textRenderer.getWidth(tag);
+                if (tx + tw + 6 < x + w - CTRL_W - 8) {
+                    UiDraw.panel(m, tx - 3, y + 4, tx + tw + 3, y + 16, 0x33FFC94D, 0x66FFC94D);
+                    textRenderer.drawWithShadow(m, tag, tx, y + 6, UiDraw.ACCENT);
+                }
+            }
+            if (entry == null) {
+                return;
+            }
+            // Read-only values (no widget) are drawn as text, right-aligned in the control column.
+            boolean hasWidget = editable
+                    || entry.getType() == SettingsRegistry.SettingType.BOOLEAN
+                    || (entry.getType() == SettingsRegistry.SettingType.ENUM && enumFitsSegments());
+            if (!hasWidget) {
+                String val = textRenderer.trimToWidth(GuiText.formatValue(key, raw), CTRL_W);
+                textRenderer.drawWithShadow(m, val, x + w - 4 - textRenderer.getWidth(val), y + 6, UiDraw.MUTED);
+            } else if (editable && entry.getType() == SettingsRegistry.SettingType.OVERRIDES_MAP && !editingThis) {
+                String val = textRenderer.trimToWidth(GuiText.formatValue(key, raw), Math.max(0, w - CTRL_W - 30 - textRenderer.getWidth(label)));
+                textRenderer.drawWithShadow(m, val, x + w - CTRL_W - 10 - textRenderer.getWidth(val), y + 6, UiDraw.MUTED);
+            }
+        }
+
+        private boolean enumFitsSegments() {
+            List<String> options = entry.getSuggestions();
+            if (options.isEmpty() || options.size() > 4) {
+                return false;
+            }
+            int total = 0;
+            for (String o : options) {
+                String shortKey = "top-manhunt.enum." + o.toLowerCase(Locale.ROOT) + ".short";
+                total += textRenderer.getWidth(GuiText.has(shortKey) ? GuiText.tr(shortKey) : GuiText.enumLabel(o)) + 8;
+            }
+            return total + (options.size() - 1) * 2 <= CTRL_W;
+        }
+
+        @Override
+        List<StringRenderable> tooltip() {
+            List<StringRenderable> lines = new ArrayList<StringRenderable>();
+            lines.add(new LiteralText(GuiText.settingLabel(key)).formatted(Formatting.WHITE));
+            String desc = GuiText.settingDescription(key);
+            if (!desc.isEmpty()) {
+                lines.addAll(textRenderer.wrapLines(new LiteralText(desc).formatted(Formatting.GRAY), 220));
+            }
+            String range = GuiText.rangeHint(key);
+            if (!range.isEmpty()) {
+                lines.add(new LiteralText(range).formatted(Formatting.DARK_GRAY));
+            }
+            if (entry != null && entry.isMainHostOnly()) {
+                lines.add(new LiteralText(GuiText.tr("top-manhunt.gui.tooltip.main_host_only")).formatted(Formatting.GOLD));
+            }
+            if (entry != null && (entry.getType() == SettingsRegistry.SettingType.INTEGER
+                    || entry.getType() == SettingsRegistry.SettingType.FLOAT) && editable) {
+                lines.add(new LiteralText(GuiText.tr("top-manhunt.gui.tooltip.shift_step")).formatted(Formatting.DARK_GRAY));
+            }
+            lines.add(new LiteralText(GuiText.tr("top-manhunt.gui.tooltip.key", key)).formatted(Formatting.DARK_GRAY));
+            return lines;
+        }
+    }
+
+    private static double clampRange(double v, double min, double max) {
+        if (!Double.isNaN(min)) {
+            v = Math.max(min, v);
+        }
+        if (!Double.isNaN(max)) {
+            v = Math.min(max, v);
+        }
+        return v;
+    }
+
+    private static int stepFor(String key) {
+        if ("center.x".equals(key) || "center.z".equals(key)) {
+            return 100;
+        }
+        if (key.startsWith("center.random") || "border.size".equals(key)) {
+            return 500;
+        }
+        if ("border.nether.customSize".equals(key)) {
+            return 50;
+        }
+        if ("border.strongholdMargin".equals(key) || "start.headStartSeconds".equals(key)
+                || "timeLimit.minutes".equals(key) || "compass.updateIntervalTicks".equals(key)) {
+            return 5;
+        }
+        return 1;
+    }
+
+    private void startEditing(String key, String initial) {
+        editingKey = key;
+        draftText = initial == null ? "" : initial;
+        rebuild();
+        if (inputField != null) {
+            setFocused(inputField);
+            inputField.setSelected(true);
+        }
+    }
+
+    private void applyEdit() {
+        if (editingKey == null || inputField == null) {
+            return;
+        }
+        String key = editingKey;
+        String text = inputField.getText().trim();
+        editingKey = null;
+        draftText = "";
+        SettingsRegistry.SettingEntry entry = SettingsRegistry.getEntry(key);
+        if (entry != null && entry.getType() == SettingsRegistry.SettingType.OVERRIDES_MAP && text.isEmpty()) {
+            text = "clear";
+        }
+        ClientNetworking.sendGuiAction("SET_SETTING", key, text, "");
+        rebuild();
+    }
+
+    private void cancelEdit() {
+        editingKey = null;
+        draftText = "";
+        rebuild();
+    }
+
+    private final class PresetRowView extends Row {
+        final GuiSyncData data;
+        final String name;
+
+        PresetRowView(GuiSyncData data, String name) {
+            this.data = data;
+            this.name = name;
+        }
+
+        @Override
+        boolean hoverable() {
+            return true;
+        }
+
+        @Override
+        void build(int x, int y, int w) {
+            if (!data.canChangeSettings) {
+                return;
+            }
+            final String armKey = "delete:" + name;
+            boolean armed = confirmArmed(armKey);
+            String del = GuiText.tr(armed ? "top-manhunt.gui.confirm" : "top-manhunt.gui.presets.delete");
+            String load = GuiText.tr("top-manhunt.gui.presets.load");
+            int dw = Math.max(textRenderer.getWidth(GuiText.tr("top-manhunt.gui.presets.delete")),
+                    textRenderer.getWidth(GuiText.tr("top-manhunt.gui.confirm"))) + 16;
+            int lw = textRenderer.getWidth(load) + 18;
+            addButton(new FlatButton(x + w - dw - 4, y + 2, dw, BTN_H, del,
+                    armed ? FlatButton.Style.DANGER : FlatButton.Style.GHOST, b -> {
+                if (confirmOrArm(armKey)) {
+                    ClientNetworking.sendGuiAction("PRESET_DELETE", name, "", "");
+                }
+            }).textColor(UiDraw.HUNTER));
+            FlatButton loadBtn = new FlatButton(x + w - dw - lw - 8, y + 2, lw, BTN_H, load, FlatButton.Style.NORMAL,
+                    b -> ClientNetworking.sendGuiAction("PRESET_LOAD", name, "", ""));
+            loadBtn.enabled(data.settingsEditable);
+            if (!data.settingsEditable) {
+                loadBtn.tooltip(GuiText.tr("top-manhunt.gui.locked_short"));
+            }
+            addButton(loadBtn);
+        }
+
+        @Override
+        void draw(MatrixStack m, int x, int y, int w, boolean hovered) {
+            UiDraw.roundRect(m, x + 6, y + 6, x + 14, y + 14, UiDraw.withAlpha(UiDraw.ACCENT, 0.7f));
+            textRenderer.drawWithShadow(m, textRenderer.trimToWidth(name, w - 150), x + 20, y + 6, UiDraw.TEXT);
+        }
+    }
+
+    private final class CoHostRowView extends Row {
+        final GuiSyncData data;
+        final GuiSyncData.CoHostRow c;
+
+        CoHostRowView(GuiSyncData data, GuiSyncData.CoHostRow c) {
+            this.data = data;
+            this.c = c;
+        }
+
+        @Override
+        boolean hoverable() {
+            return true;
+        }
+
+        @Override
+        void build(int x, int y, int w) {
+            String[] keys = {"changeSettings", "assignTeams", "startMatch", "pauseResume", "reset"};
+            boolean[] vals = {c.changeSettings, c.assignTeams, c.startMatch, c.pauseResume, c.reset};
+            int right = x + w - 4;
+            if (data.isMainHost) {
+                final String armKey = "remove:" + c.name;
+                boolean armed = confirmArmed(armKey);
+                String rem = GuiText.tr(armed ? "top-manhunt.gui.confirm" : "top-manhunt.gui.hosts.remove");
+                int rw = Math.max(textRenderer.getWidth(GuiText.tr("top-manhunt.gui.hosts.remove")),
+                        textRenderer.getWidth(GuiText.tr("top-manhunt.gui.confirm"))) + 14;
+                addButton(new FlatButton(right - rw, y + 2, rw, BTN_H, rem,
+                        armed ? FlatButton.Style.DANGER : FlatButton.Style.GHOST, b -> {
+                    if (confirmOrArm(armKey)) {
+                        ClientNetworking.sendGuiAction("COHOST_REMOVE", c.name, "", "");
+                    }
+                }).textColor(UiDraw.HUNTER));
+                right -= rw + 6;
+            }
+            int total = 0;
+            int[] widths = new int[keys.length];
+            for (int i = 0; i < keys.length; i++) {
+                widths[i] = textRenderer.getWidth(GuiText.permissionLabel(keys[i])) + 10;
+                total += widths[i] + 2;
+            }
+            int sx = right - total + 2;
+            for (int i = 0; i < keys.length; i++) {
+                final String perm = keys[i];
+                final boolean cur = vals[i];
+                addButton(new FlatButton(sx, y + 2, widths[i], BTN_H, GuiText.permissionLabel(perm), FlatButton.Style.SEGMENT,
+                        b -> ClientNetworking.sendGuiAction("COHOST_PERM", c.name, perm, cur ? "false" : "true"))
+                        .selected(cur).accent(UiDraw.INFO).enabled(data.isMainHost)
+                        .tooltip(GuiText.tr("top-manhunt.gui.hosts.perm_tooltip." + perm),
+                                GuiText.tr(cur ? "top-manhunt.gui.hosts.granted" : "top-manhunt.gui.hosts.not_granted")));
+                sx += widths[i] + 2;
+            }
+        }
+
+        @Override
+        void draw(MatrixStack m, int x, int y, int w, boolean hovered) {
+            boolean self = c.name.equals(selfName());
+            drawPlayerIdentity(m, c.name, x, y, false, self ? UiDraw.ACCENT : UiDraw.TEXT,
+                    self ? GuiText.tr("top-manhunt.gui.player.you") : "", UiDraw.DIM);
+        }
+    }
+
+    private final class MainHostRow extends Row {
+        final String name;
+
+        MainHostRow(String name) {
+            this.name = name;
+        }
+
+        @Override
+        void draw(MatrixStack m, int x, int y, int w, boolean hovered) {
+            boolean self = name.equals(selfName());
+            drawPlayerIdentity(m, name, x, y, false, UiDraw.ACCENT,
+                    self ? GuiText.tr("top-manhunt.gui.player.you") : "", UiDraw.DIM);
+        }
+    }
+
+    private void buildRows(GuiSyncData data) {
+        rows.clear();
+        switch (activeTab) {
+            case TEAMS:
+                buildTeamRows(data);
+                break;
+            case RULES:
+                buildSettingRows(data, SettingsLayout.Page.RULES);
+                break;
+            case TRACKING:
+                buildSettingRows(data, SettingsLayout.Page.TRACKING);
+                break;
+            case WORLD:
+                buildSettingRows(data, SettingsLayout.Page.WORLD);
+                break;
+            case PRESETS:
+                rows.add(new HeaderRow(GuiText.tr("top-manhunt.gui.presets.header"), Integer.toString(data.presets.size()), UiDraw.ACCENT));
+                if (data.presets.isEmpty()) {
+                    rows.add(new TextRow(GuiText.tr(data.canChangeSettings
+                            ? "top-manhunt.gui.presets.empty" : "top-manhunt.gui.presets.empty_viewer"), UiDraw.DIM));
+                }
+                for (String p : data.presets) {
+                    rows.add(new PresetRowView(data, p));
+                }
+                break;
+            case HOSTS:
+                rows.add(new HeaderRow(GuiText.tr("top-manhunt.gui.hosts.main"), "", UiDraw.ACCENT));
+                rows.add(new MainHostRow(data.mainHostName));
+                rows.add(new HeaderRow(GuiText.tr("top-manhunt.gui.hosts.cohosts"), Integer.toString(data.coHosts.size()), UiDraw.INFO));
+                if (data.coHosts.isEmpty()) {
+                    rows.add(new TextRow(GuiText.tr(data.isMainHost
+                            ? "top-manhunt.gui.hosts.empty" : "top-manhunt.gui.hosts.empty_viewer"), UiDraw.DIM));
+                }
+                for (GuiSyncData.CoHostRow c : data.coHosts) {
+                    rows.add(new CoHostRowView(data, c));
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void buildTeamRows(GuiSyncData data) {
+        if (!data.teamRequests.isEmpty()) {
+            rows.add(new HeaderRow(GuiText.tr("top-manhunt.gui.teams.requests"), Integer.toString(data.teamRequests.size()), UiDraw.INFO));
+            for (GuiSyncData.TeamRequestRow r : data.teamRequests) {
+                rows.add(new RequestRowView(data, r));
+            }
+        }
+        String[] order = {"RUNNER", "HUNTER", "SPECTATOR"};
+        String[] headerKeys = {"top-manhunt.gui.teams.runners", "top-manhunt.gui.teams.hunters", "top-manhunt.gui.teams.spectators"};
+        String[] emptyKeys = {"top-manhunt.gui.teams.empty_runners", "top-manhunt.gui.teams.empty_hunters", "top-manhunt.gui.teams.empty_spectators"};
+        for (int t = 0; t < order.length; t++) {
+            List<GuiSyncData.PlayerRow> members = new ArrayList<GuiSyncData.PlayerRow>();
+            for (GuiSyncData.PlayerRow p : data.players) {
+                if (order[t].equals(p.team)) {
+                    members.add(p);
+                }
+            }
+            rows.add(new HeaderRow(GuiText.tr(headerKeys[t]), Integer.toString(members.size()), UiDraw.teamColor(order[t])));
+            if (members.isEmpty()) {
+                rows.add(new TextRow(GuiText.tr(emptyKeys[t]), UiDraw.DIM));
+            }
+            for (GuiSyncData.PlayerRow p : members) {
+                rows.add(new PlayerRowView(data, p));
+            }
+        }
+    }
+
+    private void buildSettingRows(GuiSyncData data, SettingsLayout.Page page) {
+        for (SettingsLayout.Section section : SettingsLayout.getSections(page)) {
+            List<String> keys = new ArrayList<String>();
+            for (String key : section.getKeys()) {
+                if (SettingsRegistry.hasKey(key) && SettingsLayout.isRelevant(key, data.settings)) {
+                    keys.add(key);
+                }
+            }
+            if (keys.isEmpty()) {
+                continue;
+            }
+            rows.add(new HeaderRow(GuiText.tr("top-manhunt.gui.section." + section.getId()), "", UiDraw.ACCENT));
+            for (String key : keys) {
+                rows.add(new SettingRow(data, key));
+            }
+        }
+        if (page == SettingsLayout.Page.RULES) {
+            List<String> other = SettingsLayout.getUnplacedKeys();
+            if (!other.isEmpty()) {
+                rows.add(new HeaderRow(GuiText.tr("top-manhunt.gui.section.other"), "", UiDraw.ACCENT));
+                for (String key : other) {
+                    rows.add(new SettingRow(data, key));
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Input
+    // ------------------------------------------------------------------
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double amount) {
+        int next = scrollRow - (int) Math.signum(amount) * (Screen.hasShiftDown() ? 5 : 1);
+        next = Math.max(0, Math.min(maxScroll, next));
+        if (next != scrollRow) {
+            scrollRow = next;
             refreshFromSync();
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, amount);
     }
 
+    private int[] scrollbarTrack() {
+        int x2 = px + pw - 6;
+        return new int[]{x2 - 3, listTop, x2, listTop + visibleRows * ROW_H};
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (maxScroll > 0 && button == 0) {
+            int[] t = scrollbarTrack();
+            if (mouseX >= t[0] - 3 && mouseX <= t[2] + 2 && mouseY >= t[1] && mouseY <= t[3]) {
+                draggingScrollbar = true;
+                dragScrollTo(mouseY);
+                return true;
+            }
+        }
+        boolean handled = super.mouseClicked(mouseX, mouseY, button);
+        // Clicking outside an inline numeric editor cancels it.
+        if (editingKey != null && inputField != null && !inputField.isMouseOver(mouseX, mouseY) && !handled) {
+            cancelEdit();
+        }
+        return handled;
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dx, double dy) {
+        if (draggingScrollbar) {
+            dragScrollTo(mouseY);
+            return true;
+        }
+        return super.mouseDragged(mouseX, mouseY, button, dx, dy);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        draggingScrollbar = false;
+        return super.mouseReleased(mouseX, mouseY, button);
+    }
+
+    private void dragScrollTo(double mouseY) {
+        int[] t = scrollbarTrack();
+        double frac = (mouseY - t[1]) / Math.max(1.0, t[3] - t[1]);
+        int next = (int) Math.round(frac * maxScroll);
+        next = Math.max(0, Math.min(maxScroll, next));
+        if (next != scrollRow) {
+            scrollRow = next;
+            refreshFromSync();
+        }
+    }
+
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if (this.inputField != null && this.inputField.isFocused()) {
             if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
-                submitActiveInput();
+                if (editingKey != null) {
+                    applyEdit();
+                } else {
+                    submitToolbarInput();
+                }
                 return true;
             }
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
-                this.inputField.setSelected(false);
+                if (editingKey != null) {
+                    cancelEdit();
+                } else {
+                    this.inputField.setSelected(false);
+                    this.setFocused(null);
+                }
                 return true;
             }
             return this.inputField.keyPressed(keyCode, scanCode, modifiers);
         }
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE && editingKey != null) {
+            cancelEdit();
+            return true;
+        }
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
-    @Override
-    public void render(MatrixStack matrices, int mouseX, int mouseY, float delta) {
-        this.renderBackground(matrices);
-        int panelW = Math.min(540, this.width - 16);
-        int leftX = (this.width - panelW) / 2;
+    // ------------------------------------------------------------------
+    // Rendering
+    // ------------------------------------------------------------------
 
-        DrawableHelper.fill(matrices, leftX - 4, 4, leftX + panelW + 4, this.height - 4, 0x880D0F14);
+    @Override
+    public void render(MatrixStack m, int mouseX, int mouseY, float delta) {
+        this.renderBackground(m);
         GuiSyncData data = ClientState.getGuiData();
+        if (data != lastSeenData) {
+            noteFeedback(data);
+        }
+
+        UiDraw.panel(m, px, top, px + pw, bottom, UiDraw.SCREEN_BG, UiDraw.SCREEN_BORDER);
+        UiDraw.fill(m, px + 1, top + 1, px + pw - 1, top + 2, UiDraw.withAlpha(UiDraw.ACCENT, 0.85f));
+        renderHeader(m, data);
+        UiDraw.hLine(m, px + 8, px + pw - 8, tabsY + BTN_H, UiDraw.DIVIDER);
 
         if (data == null) {
-            drawCenteredString(matrices, this.textRenderer, "Loading TOP Manhunt state from server...",
-                    this.width / 2, this.height / 2 - 10, 0xFFE0E0E0);
-            super.render(matrices, mouseX, mouseY, delta);
+            int phase = (int) ((System.currentTimeMillis() / 400L) % 3L);
+            String dots = phase == 0 ? "." : (phase == 1 ? ".." : "...");
+            String loading = GuiText.tr("top-manhunt.gui.loading") + dots;
+            this.textRenderer.drawWithShadow(m, loading, this.width / 2.0f - this.textRenderer.getWidth(loading) / 2.0f,
+                    this.height / 2.0f - 4, UiDraw.MUTED);
+            super.render(m, mouseX, mouseY, delta);
+            renderButtonTooltips(m, mouseX, mouseY);
             return;
         }
 
-        // Header
-        String title = "TOP Manhunt v" + data.modVersion + " [" + data.matchState + "]";
-        this.textRenderer.drawWithShadow(matrices, title, leftX, 8, 0xFFFFD54F);
+        renderToolbarDecor(m, data);
 
-        String roleText = "MAIN_HOST".equals(data.role) ? "Main Host"
-                : ("CO_HOST".equals(data.role) ? "Co-Host" : "Viewer (Read-Only)");
-        int roleColor = "MAIN_HOST".equals(data.role) ? 0xFF69F0AE
-                : ("CO_HOST".equals(data.role) ? 0xFF40C4FF : 0xFFB0BEC5);
-        int roleW = this.textRenderer.getWidth(roleText);
-        this.textRenderer.drawWithShadow(matrices, roleText, leftX + panelW - roleW, 8, roleColor);
-
-        String feedback = data.feedbackText;
-        if (feedback == null || feedback.isEmpty()) {
-            if (!data.settingsEditable && (activeTab == Tab.GAMEPLAY || activeTab == Tab.COMPASS_HUD || activeTab == Tab.WORLD)) {
-                feedback = "Settings are locked after start. Use Reset to return to LOBBY.";
-            } else if ("VIEWER".equals(data.role)) {
-                feedback = "Read-only view (you can still request teams and customize local HUD Options).";
+        // List rows
+        int rowX = px + 8;
+        int rowW = pw - 16 - 8;
+        Row hoveredRow = null;
+        for (int i = 0; i < visibleRows; i++) {
+            int idx = scrollRow + i;
+            if (idx >= rows.size()) {
+                break;
+            }
+            Row row = rows.get(idx);
+            int ry = listTop + i * ROW_H;
+            boolean hovered = mouseX >= rowX && mouseX < rowX + rowW && mouseY >= ry && mouseY < ry + ROW_H;
+            if (hovered && row.hoverable()) {
+                UiDraw.roundRect(m, rowX, ry, rowX + rowW, ry + ROW_H, UiDraw.ROW_HOVER);
+            }
+            row.draw(m, rowX, ry, rowW, hovered);
+            if (hovered && mouseX < rowX + rowW - CTRL_W - 8) {
+                hoveredRow = row;
             }
         }
-        if (feedback != null && !feedback.isEmpty()) {
-            int fbColor = data.feedbackError ? 0xFFFF6E6E : 0xFFCFD8DC;
-            String trimmedFb = this.textRenderer.trimToWidth(feedback, panelW);
-            this.textRenderer.drawWithShadow(matrices, trimmedFb, leftX, 19, fbColor);
+        renderScrollbar(m);
+
+        for (int[] box : fieldBoxes) {
+            boolean focused = inputField != null && inputField.isFocused();
+            UiDraw.panel(m, box[0], box[1], box[2], box[3], 0xFF0B0D11, focused ? UiDraw.withAlpha(UiDraw.ACCENT, 0.8f) : 0xFF3A4150);
         }
 
-        int bodyTop = 54;
-        int bodyBottom = this.height - 52;
-        int visibleRows = Math.max(1, (bodyBottom - bodyTop) / ROW_HEIGHT);
-        DrawableHelper.fill(matrices, leftX - 2, bodyTop - 2, leftX + panelW - 18, bodyBottom + 2, 0x55161A22);
+        renderStatusLine(m, data);
+        super.render(m, mouseX, mouseY, delta);
 
-        renderBodyLabels(matrices, data, leftX, panelW - 18, bodyTop, visibleRows);
-
-        if ((activeTab == Tab.GAMEPLAY || activeTab == Tab.COMPASS_HUD || activeTab == Tab.WORLD)
-                && editingSettingKey != null) {
-            String prompt = this.textRenderer.trimToWidth("Edit " + editingSettingKey + ":", 120);
-            this.textRenderer.drawWithShadow(matrices, prompt, leftX, this.height - 43, 0xFFFFF59D);
+        if (!renderButtonTooltips(m, mouseX, mouseY) && hoveredRow != null) {
+            List<StringRenderable> tip = hoveredRow.tooltip();
+            if (tip != null && !tip.isEmpty()) {
+                this.renderTooltip(m, tip, mouseX, mouseY);
+            }
         }
-
-        super.render(matrices, mouseX, mouseY, delta);
     }
 
-    private void renderBodyLabels(
-            MatrixStack matrices,
-            GuiSyncData data,
-            int leftX,
-            int bodyW,
-            int bodyTop,
-            int visibleRows
-    ) {
+    private void renderHeader(MatrixStack m, GuiSyncData data) {
+        int x = px + 10;
+        int y = top + 10;
+        String title = GuiText.tr("top-manhunt.gui.title");
+        this.textRenderer.drawWithShadow(m, new LiteralText(title).formatted(Formatting.BOLD), x, y, UiDraw.TEXT);
+        x += this.textRenderer.getWidth(new LiteralText(title).formatted(Formatting.BOLD)) + 8;
+        if (data == null) {
+            return;
+        }
+
+        // State chip
+        String state = data.matchState;
+        HudSyncData hud = ClientState.getHudData();
+        String chip = GuiText.stateLabel(state);
+        int chipColor = GuiText.stateColor(state);
+        if ("ENDED".equals(state) && hud != null && !hud.winOutcome.isEmpty()) {
+            chip = GuiText.outcomeLabel(hud.winOutcome);
+            chipColor = GuiText.outcomeColor(hud.winOutcome);
+        }
+        if (hud != null && (isActiveState(state) || "ENDED".equals(state)) && hud.elapsedMatchTicks > 0) {
+            chip = chip + "  " + GuiText.clock(hud.elapsedMatchTicks);
+        }
+        int cw = this.textRenderer.getWidth(chip) + 16;
+        UiDraw.panel(m, x, y - 3, x + cw, y + 10, UiDraw.withAlpha(chipColor, 0.16f), UiDraw.withAlpha(chipColor, 0.55f));
+        UiDraw.disc(m, x + 6.0f, y + 3.5f, 2.2f, chipColor, 12);
+        this.textRenderer.drawWithShadow(m, chip, x + 11, y, chipColor);
+
+        // Role chip (right)
+        String role = GuiText.tr("MAIN_HOST".equals(data.role) ? "top-manhunt.role.main_host"
+                : ("CO_HOST".equals(data.role) ? "top-manhunt.role.co_host" : "top-manhunt.role.viewer"));
+        int roleColor = "MAIN_HOST".equals(data.role) ? UiDraw.ACCENT : ("CO_HOST".equals(data.role) ? UiDraw.INFO : UiDraw.MUTED);
+        int rw = this.textRenderer.getWidth(role) + 12;
+        int rx = px + pw - 10 - rw;
+        UiDraw.panel(m, rx, y - 3, rx + rw, y + 10, UiDraw.withAlpha(roleColor, 0.12f), UiDraw.withAlpha(roleColor, 0.45f));
+        this.textRenderer.drawWithShadow(m, role, rx + 6, y, roleColor);
+    }
+
+    private void renderToolbarDecor(MatrixStack m, GuiSyncData data) {
+        if (!hasToolbar(data)) {
+            return;
+        }
+        int x = px + 8;
+        int y = toolbarY;
         if (activeTab == Tab.TEAMS) {
-            List<Object> items = new ArrayList<Object>();
-            items.addAll(data.teamRequests);
-            items.addAll(data.players);
-            if (items.isEmpty()) {
-                this.textRenderer.drawWithShadow(matrices, "No players tracked.", leftX + 4, bodyTop + 6, 0xFF9E9E9E);
-                return;
-            }
-            for (int i = 0; i < visibleRows; i++) {
-                int idx = scrollOffset + i;
-                if (idx >= items.size()) {
-                    break;
-                }
-                int textY = bodyTop + i * ROW_HEIGHT + 5;
-                Object item = items.get(idx);
-                if (item instanceof GuiSyncData.TeamRequestRow) {
-                    GuiSyncData.TeamRequestRow req = (GuiSyncData.TeamRequestRow) item;
-                    this.textRenderer.drawWithShadow(matrices,
-                            "[Request] " + req.playerName + " -> " + req.requestedTeam,
-                            leftX + 4, textY, 0xFF80D8FF);
-                } else if (item instanceof GuiSyncData.PlayerRow) {
-                    GuiSyncData.PlayerRow pr = (GuiSyncData.PlayerRow) item;
-                    int color = "RUNNER".equals(pr.team) ? 0xFF69F0AE
-                            : ("HUNTER".equals(pr.team) ? 0xFFFF8A80 : 0xFFB0BEC5);
-                    StringBuilder sb = new StringBuilder();
-                    sb.append(pr.name).append(" [").append(pr.team).append("]");
-                    if (!pr.online) {
-                        sb.append(" (offline)");
-                    }
-                    if (pr.eliminated) {
-                        sb.append(" OUT");
-                    } else if (pr.lives >= 0) {
-                        sb.append(" ").append(pr.lives).append("L");
-                    }
-                    this.textRenderer.drawWithShadow(matrices,
-                            this.textRenderer.trimToWidth(sb.toString(), bodyW - 122),
-                            leftX + 4, textY, color);
-                }
-            }
-            return;
-        }
-
-        if (activeTab == Tab.GAMEPLAY || activeTab == Tab.COMPASS_HUD || activeTab == Tab.WORLD) {
-            List<String> keys = new ArrayList<String>();
-            if (activeTab == Tab.WORLD) {
-                keys.add("__STRONGHOLD_ROW__");
-                keys.addAll(WORLD_KEYS);
-            } else if (activeTab == Tab.COMPASS_HUD) {
-                keys.addAll(COMPASS_HUD_KEYS);
+            if (data.canAssignTeams) {
+                String label = GuiText.tr("top-manhunt.gui.teams.runner_count");
+                this.textRenderer.drawWithShadow(m, label, x, y + 4, UiDraw.MUTED);
+                int sx = x + this.textRenderer.getWidth(label) + 6;
+                String n = Integer.toString(randomizeRunnerCount);
+                this.textRenderer.drawWithShadow(m, n, sx + 28 - this.textRenderer.getWidth(n) / 2.0f, y + 4, UiDraw.TEXT);
             } else {
-                keys.addAll(getGameplayKeys());
+                this.textRenderer.drawWithShadow(m, GuiText.tr("top-manhunt.gui.teams.ask_prompt"), x, y + 4, UiDraw.MUTED);
             }
-            for (int i = 0; i < visibleRows; i++) {
-                int idx = scrollOffset + i;
-                if (idx >= keys.size()) {
-                    break;
-                }
-                int textY = bodyTop + i * ROW_HEIGHT + 5;
-                String key = keys.get(idx);
-                if ("__STRONGHOLD_ROW__".equals(key)) {
-                    String shText = formatStrongholdSummary(data);
-                    int shColor = data.strongholdBlocking ? 0xFFFF5252
-                            : ("OK".equals(data.strongholdStatus) || "RANDOM_DEFERRED".equals(data.strongholdStatus)
-                            ? 0xFF69F0AE : 0xFFFFD54F);
-                    this.textRenderer.drawWithShadow(matrices,
-                            this.textRenderer.trimToWidth(shText, bodyW - 110),
-                            leftX + 4, textY, shColor);
-                } else {
-                    SettingsRegistry.SettingEntry entry = SettingsRegistry.getEntry(key);
-                    boolean mainOnly = entry != null && entry.isMainHostOnly();
-                    String val = data.settings.containsKey(key) ? data.settings.get(key) : "";
-                    String label = key + (mainOnly ? " *" : "");
-                    int reserved = (entry != null && entry.getType() == SettingsRegistry.SettingType.OVERRIDES_MAP)
-                            ? 145 : 130;
-                    this.textRenderer.drawWithShadow(matrices,
-                            this.textRenderer.trimToWidth(label, bodyW - reserved),
-                            leftX + 4, textY, mainOnly ? 0xFFFFE082 : 0xFFE0E0E0);
-                    if (entry != null && entry.getType() == SettingsRegistry.SettingType.OVERRIDES_MAP) {
-                        this.textRenderer.drawWithShadow(matrices,
-                                this.textRenderer.trimToWidth(val, 64),
-                                leftX + bodyW - 144, textY, 0xFF80CBC4);
-                    }
-                }
+        } else if (activeTab == Tab.WORLD) {
+            int color;
+            if (data.strongholdBlocking) {
+                color = UiDraw.DANGER;
+            } else if ("OK".equals(data.strongholdStatus) || "RANDOM_DEFERRED".equals(data.strongholdStatus)) {
+                color = UiDraw.OK;
+            } else {
+                color = UiDraw.WARN;
             }
-            return;
-        }
-
-        if (activeTab == Tab.PRESETS) {
-            if (data.presets.isEmpty()) {
-                this.textRenderer.drawWithShadow(matrices, "No saved presets yet. Enter a name below to save.",
-                        leftX + 4, bodyTop + 6, 0xFF9E9E9E);
-                return;
-            }
-            for (int i = 0; i < visibleRows; i++) {
-                int idx = scrollOffset + i;
-                if (idx >= data.presets.size()) {
-                    break;
-                }
-                int textY = bodyTop + i * ROW_HEIGHT + 5;
-                this.textRenderer.drawWithShadow(matrices,
-                        this.textRenderer.trimToWidth(data.presets.get(idx), bodyW - 115),
-                        leftX + 4, textY, 0xFFFFFFFF);
-            }
-            return;
-        }
-
-        if (activeTab == Tab.HOSTS) {
-            int totalRows = 1 + data.coHosts.size();
-            for (int i = 0; i < visibleRows; i++) {
-                int idx = scrollOffset + i;
-                if (idx >= totalRows) {
-                    break;
-                }
-                int textY = bodyTop + i * ROW_HEIGHT + 5;
-                if (idx == 0) {
-                    this.textRenderer.drawWithShadow(matrices, "Main Host: " + data.mainHostName,
-                            leftX + 4, textY, 0xFF69F0AE);
-                } else {
-                    GuiSyncData.CoHostRow ch = data.coHosts.get(idx - 1);
-                    this.textRenderer.drawWithShadow(matrices,
-                            this.textRenderer.trimToWidth(ch.name, bodyW - 216),
-                            leftX + 4, textY, 0xFF80D8FF);
-                }
-            }
+            UiDraw.disc(m, x + 4.0f, y + 7.5f, 3.0f, color, 14);
+            String text = strongholdSummary(data);
+            this.textRenderer.drawWithShadow(m, this.textRenderer.trimToWidth(text, pw - 130), x + 12, y + 4, color);
         }
     }
 
-    private static String formatStrongholdSummary(GuiSyncData data) {
-        if ("RANDOM_DEFERRED".equals(data.strongholdStatus)) {
-            return "Stronghold: Random mode reachable";
-        }
-        if ("WARNING_NO_STRONGHOLD_IN_WORLD".equals(data.strongholdStatus)) {
-            return "Stronghold: NONE FOUND (Start blocked!)";
-        }
-        String coords = data.strongholdCoordsVisible
-                ? (" (" + data.strongholdX + ", " + data.strongholdZ + ")")
+    private static String strongholdSummary(GuiSyncData data) {
+        String status = data.strongholdStatus;
+        String dist = data.strongholdDistance >= 0 ? GuiText.grouped(data.strongholdDistance) : "?";
+        String coords = data.strongholdCoordsVisible && data.strongholdFound && !"RANDOM_DEFERRED".equals(status)
+                ? GuiText.tr("top-manhunt.gui.world.coords", Integer.toString(data.strongholdX), Integer.toString(data.strongholdZ))
                 : "";
-        String dist = data.strongholdDistance >= 0 ? (" ~" + data.strongholdDistance + "m") : "";
-        if ("OK".equals(data.strongholdStatus)) {
-            return "Stronghold OK" + dist + coords;
+        String base;
+        if ("RANDOM_DEFERRED".equals(status)) {
+            base = GuiText.tr("top-manhunt.gui.world.stronghold.random");
+        } else if ("WARNING_NO_STRONGHOLD_IN_WORLD".equals(status)) {
+            base = GuiText.tr("top-manhunt.gui.world.stronghold.none");
+        } else if ("WARNING_OUTSIDE_BORDER".equals(status)) {
+            base = GuiText.tr("top-manhunt.gui.world.stronghold.outside", dist);
+        } else if ("WARNING_TOO_FAR_OFF_BORDER".equals(status)) {
+            base = GuiText.tr("top-manhunt.gui.world.stronghold.far", dist);
+        } else {
+            base = GuiText.tr("top-manhunt.gui.world.stronghold.ok", dist);
         }
-        if ("WARNING_OUTSIDE_BORDER".equals(data.strongholdStatus)) {
-            return "WARN: Outside border" + dist + coords;
+        if (data.strongholdBlocking) {
+            base = base + " — " + GuiText.tr("top-manhunt.gui.world.start_blocked");
         }
-        if ("WARNING_TOO_FAR_OFF_BORDER".equals(data.strongholdStatus)) {
-            return "WARN: >3000m" + dist + coords;
-        }
-        return "Stronghold: " + data.strongholdStatus + dist + coords;
+        return coords.isEmpty() ? base : base + " " + coords;
     }
 
-    private static List<String> getGameplayKeys() {
-        List<String> keys = new ArrayList<String>();
-        for (String key : SettingsRegistry.getAllKeys()) {
-            if (!NON_GAMEPLAY_KEYS.contains(key)) {
-                keys.add(key);
+    private void renderScrollbar(MatrixStack m) {
+        if (maxScroll <= 0) {
+            return;
+        }
+        int[] t = scrollbarTrack();
+        UiDraw.roundRect(m, t[0], t[1], t[2], t[3], 0x22FFFFFF);
+        int trackH = t[3] - t[1];
+        int total = rows.size();
+        int thumbH = Math.max(12, trackH * visibleRows / Math.max(1, total));
+        int thumbY = t[1] + (int) Math.round((trackH - thumbH) * (scrollRow / (double) maxScroll));
+        UiDraw.roundRect(m, t[0], thumbY, t[2], thumbY + thumbH, draggingScrollbar ? UiDraw.ACCENT : 0x88FFFFFF);
+    }
+
+    private void renderStatusLine(MatrixStack m, GuiSyncData data) {
+        int x = px + 10;
+        int y = footerY - 12;
+        long now = System.currentTimeMillis();
+        String text;
+        int color;
+        if (now < statusUntil && !statusText.isEmpty()) {
+            float fade = Math.min(1.0f, (statusUntil - now) / 800.0f);
+            text = statusText;
+            color = UiDraw.withAlpha(statusError ? UiDraw.DANGER : UiDraw.OK, Math.max(0.15f, fade));
+        } else if (editingKey != null) {
+            text = GuiText.tr("top-manhunt.gui.hint.editing");
+            color = UiDraw.MUTED;
+        } else if (isEditingSettingsTab() && !data.settingsEditable) {
+            text = GuiText.tr("top-manhunt.gui.hint.locked");
+            color = UiDraw.WARN;
+        } else if (isEditingSettingsTab() && !data.canChangeSettings) {
+            text = GuiText.tr("top-manhunt.gui.hint.read_only");
+            color = UiDraw.MUTED;
+        } else if (isEditingSettingsTab()) {
+            text = GuiText.tr("top-manhunt.gui.hint.hover");
+            color = UiDraw.DIM;
+        } else {
+            return;
+        }
+        this.textRenderer.drawWithShadow(m, this.textRenderer.trimToWidth(text, pw - 20), x, y, color);
+    }
+
+    private boolean renderButtonTooltips(MatrixStack m, int mouseX, int mouseY) {
+        for (Element e : this.children()) {
+            if (e instanceof FlatButton) {
+                FlatButton b = (FlatButton) e;
+                if (b.isWithin(mouseX, mouseY) && !b.getTooltipLines().isEmpty()) {
+                    this.renderTooltip(m, b.getTooltipLines(), mouseX, mouseY);
+                    return true;
+                }
             }
         }
-        return keys;
-    }
-
-    private static boolean isActiveState(String state) {
-        return "COUNTDOWN".equals(state)
-                || "HEAD_START".equals(state)
-                || "RUNNING".equals(state)
-                || "PAUSED".equals(state);
+        return false;
     }
 }

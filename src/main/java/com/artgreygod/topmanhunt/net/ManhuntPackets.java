@@ -69,7 +69,7 @@ public final class ManhuntPackets {
                             ManhuntManager manager = ManhuntManager.get(serverPlayer.server);
                             if (manager != null && !manager.getHandshakeManager().isPending(serverPlayer.getUuid())) {
                                 GuiSyncData snapshot = SyncPacketBuilder.buildGuiSync(
-                                        serverPlayer.server, manager, serverPlayer, "", false);
+                                        serverPlayer.server, manager, serverPlayer, "", null, false);
                                 sendGuiSync(serverPlayer, snapshot, openScreen);
                             }
                         }

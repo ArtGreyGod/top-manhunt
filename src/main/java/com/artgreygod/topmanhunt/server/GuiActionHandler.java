@@ -18,21 +18,36 @@ import net.minecraft.text.TranslatableText;
 import net.minecraft.util.Formatting;
 
 import java.io.IOException;
-import java.util.Locale;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * Handles C2S GUI actions on the dedicated/integrated server with full permission and state validation.
  */
 public final class GuiActionHandler {
-    private static final class Outcome {
-        final String feedback;
+    /** A localized feedback message: translation key plus arguments (see GuiText#resolveArg on the client). */
+    static final class Outcome {
+        final String key;
+        final List<String> args;
         final boolean error;
 
-        Outcome(String feedback, boolean error) {
-            this.feedback = feedback;
+        Outcome(boolean error, String key, String... args) {
+            this.key = key;
+            this.args = new ArrayList<String>(Arrays.asList(args));
             this.error = error;
         }
+
+        static Outcome ok(String key, String... args) {
+            return new Outcome(false, key, args);
+        }
+
+        static Outcome fail(String key, String... args) {
+            return new Outcome(true, key, args);
+        }
     }
+
+    private static final String SEP = "\u001F";
 
     private GuiActionHandler() {
     }
@@ -51,7 +66,7 @@ public final class GuiActionHandler {
         }
         Outcome outcome = execute(server, manager, player, actionType, arg1, arg2, arg3);
         manager.syncHudToAll();
-        GuiSyncData reply = SyncPacketBuilder.buildGuiSync(server, manager, player, outcome.feedback, outcome.error);
+        GuiSyncData reply = SyncPacketBuilder.buildGuiSync(server, manager, player, outcome.key, outcome.args, outcome.error);
         ManhuntPackets.sendGuiSync(player, reply, false);
     }
 
@@ -70,57 +85,57 @@ public final class GuiActionHandler {
 
         if ("SET_SETTING".equals(actionType)) {
             if (!SettingsRegistry.hasKey(arg1)) {
-                return new Outcome("Unknown setting: " + arg1, true);
+                return Outcome.fail("top-manhunt.gui.fb.unknown_setting", arg1);
             }
             if (!manager.canEditSetting(source, arg1)) {
-                return new Outcome(SettingsRegistry.isMainHostOnly(arg1)
-                        ? "Only the Main Host can change " + arg1
-                        : "Missing permission to change settings.", true);
+                return SettingsRegistry.isMainHostOnly(arg1)
+                        ? Outcome.fail("top-manhunt.gui.fb.main_host_only_setting", "$setting:" + arg1)
+                        : Outcome.fail("top-manhunt.gui.fb.no_permission.settings");
             }
             if (!state.isSettingsEditable()) {
-                return new Outcome("Settings are locked during a match. Reset first.", true);
+                return Outcome.fail("top-manhunt.gui.fb.settings_locked");
             }
             SettingsRegistry.SetResult res = SettingsRegistry.set(manager.getSettings(), arg1, arg2);
             if (!res.isOk()) {
-                return new Outcome(res.getValueOrError(), true);
+                return Outcome.fail("top-manhunt.gui.fb.invalid_value", "$setting:" + arg1, res.getValueOrError());
             }
             if (arg1.startsWith("friendlyFire.") || "nametags.hideEnemy".equals(arg1)) {
                 manager.syncScoreboardRulesAndTeams();
             }
-            String feedback = "Updated " + arg1 + " = " + res.getValueOrError();
-            boolean warn = false;
+            String labelArg = "$setting:" + arg1;
+            String valueArg = "$value:" + arg1 + "=" + res.getValueOrError();
+            Outcome result = Outcome.ok("top-manhunt.gui.fb.setting_updated", labelArg, valueArg);
             if (arg1.startsWith("center.") || arg1.startsWith("border.")) {
                 if (manager.getSettings().borderType == SettingEnums.BorderType.OFF) {
                     manager.getWorldBorderManager().restoreVanillaBorders(server);
                 }
                 BorderMath.StrongholdCheckResult check = manager.getWorldBorderManager().checkCurrentSetup(server, manager);
                 if (check.isWarning()) {
-                    feedback = feedback + " (" + describeStrongholdShort(check) + ")";
-                    warn = true;
+                    result = Outcome.fail("top-manhunt.gui.fb.setting_updated_warn", labelArg, valueArg, describeStrongholdShort(check));
                 }
             }
             manager.saveWorldData();
-            return new Outcome(feedback, warn);
+            return result;
         }
 
         if ("TEAM_SET".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.ASSIGN_TEAMS)) {
-                return new Outcome("Missing permission to assign teams.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.teams");
             }
             ManhuntTeam targetTeam = ManhuntTeam.fromKey(arg2);
             if (targetTeam == null) {
-                return new Outcome("Unknown team: " + arg2, true);
+                return Outcome.fail("top-manhunt.gui.fb.unknown_team", arg2);
             }
             ManhuntManager.ResolvedPlayer target = manager.resolvePlayer(arg1);
             if (target == null) {
-                return new Outcome("Player '" + arg1 + "' not found.", true);
+                return Outcome.fail("top-manhunt.error.player_not_found", arg1);
             }
             boolean midMatchLateHunter = state.isActiveMatch()
                     && manager.getTeams().getTeam(target.getUuid()) == ManhuntTeam.SPECTATOR
                     && targetTeam == ManhuntTeam.HUNTER;
             TeamManager.OperationResult op = manager.getTeams().setTeamForMatchState(target.getUuid(), target.getName(), targetTeam, state);
             if (!op.isOk()) {
-                return new Outcome(describeTeamError(op.getErrorKey()), true);
+                return describeTeamError(op.getErrorKey());
             }
             manager.syncPlayerScoreboardTeam(target.getUuid(), target.getName());
             if (midMatchLateHunter) {
@@ -130,34 +145,34 @@ public final class GuiActionHandler {
                 }
             }
             manager.saveWorldData();
-            return new Outcome("Assigned " + target.getName() + " to " + targetTeam.name() + ".", false);
+            return Outcome.ok("top-manhunt.gui.fb.team_assigned", target.getName(), "$team:" + targetTeam.name());
         }
 
         if ("TEAM_RANDOMIZE".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.ASSIGN_TEAMS)) {
-                return new Outcome("Missing permission to assign teams.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.teams");
             }
             int runnerCount;
             try {
                 runnerCount = Integer.parseInt(arg1.trim());
             } catch (NumberFormatException ex) {
-                return new Outcome("Invalid runner count: " + arg1, true);
+                return Outcome.fail("top-manhunt.error.invalid_runner_count");
             }
             if (runnerCount < 1) {
-                return new Outcome("Runner count must be at least 1.", true);
+                return Outcome.fail("top-manhunt.error.invalid_runner_count");
             }
             TeamManager.OperationResult op = manager.randomizeTeams(runnerCount);
             if (!op.isOk()) {
-                return new Outcome(describeTeamError(op.getErrorKey()), true);
+                return describeTeamError(op.getErrorKey());
             }
-            return new Outcome("Randomized teams with " + runnerCount + " runner(s).", false);
+            return Outcome.ok("top-manhunt.gui.fb.teams_randomized", Integer.toString(runnerCount));
         }
 
         if ("TEAM_REQUEST".equals(actionType)) {
             ManhuntTeam requested = ManhuntTeam.fromKey(arg1);
             TeamManager.OperationResult op = manager.getTeams().requestTeam(player.getUuid(), actorName, requested, state);
             if (!op.isOk()) {
-                return new Outcome(describeTeamError(op.getErrorKey()), true);
+                return describeTeamError(op.getErrorKey());
             }
             for (ServerPlayerEntity other : server.getPlayerManager().getPlayerList()) {
                 if (manager.hasPermission(other.getCommandSource(), HostPermission.ASSIGN_TEAMS)) {
@@ -166,102 +181,102 @@ public final class GuiActionHandler {
                 }
             }
             manager.saveWorldData();
-            return new Outcome("Requested to join " + requested.name() + ".", false);
+            return Outcome.ok("top-manhunt.gui.fb.team_requested", "$team:" + requested.name());
         }
 
         if ("TEAM_ACCEPT".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.ASSIGN_TEAMS)) {
-                return new Outcome("Missing permission to assign teams.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.teams");
             }
             ManhuntManager.ResolvedPlayer target = manager.resolvePlayer(arg1);
             if (target == null) {
-                return new Outcome("Player '" + arg1 + "' not found.", true);
+                return Outcome.fail("top-manhunt.error.player_not_found", arg1);
             }
             TeamManager.OperationResult op = manager.getTeams().acceptRequest(target.getUuid(), state);
             if (!op.isOk()) {
-                return new Outcome(describeTeamError(op.getErrorKey()), true);
+                return describeTeamError(op.getErrorKey());
             }
             manager.syncPlayerScoreboardTeam(target.getUuid(), target.getName());
             manager.saveWorldData();
-            return new Outcome("Accepted " + target.getName() + "'s team request.", false);
+            return Outcome.ok("top-manhunt.gui.fb.request_accepted", target.getName());
         }
 
         if ("START".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.START_MATCH)) {
-                return new Outcome("Missing permission to start matches.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.start");
             }
             ManhuntManager.StartMatchResult res = manager.startMatchDetailed();
             if (!res.isOk()) {
-                return new Outcome(describeStartFailure(server, manager), true);
+                return describeStartFailure(server, manager);
             }
-            return new Outcome("Match started (" + manager.getStateMachine().getState().name() + ").", false);
+            return Outcome.ok("top-manhunt.gui.fb.match_started");
         }
 
         if ("PAUSE".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.PAUSE_RESUME)) {
-                return new Outcome("Missing permission to pause.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.pause");
             }
             if (!manager.pauseMatch("Paused by " + actorName)) {
-                return new Outcome("Match can only be paused while active.", true);
+                return Outcome.fail("top-manhunt.error.cannot_pause");
             }
-            return new Outcome("Match paused.", false);
+            return Outcome.ok("top-manhunt.gui.fb.match_paused");
         }
 
         if ("RESUME".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.PAUSE_RESUME)) {
-                return new Outcome("Missing permission to resume.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.pause");
             }
             if (!manager.resumeMatch(actorName)) {
-                return new Outcome("Match is not paused.", true);
+                return Outcome.fail("top-manhunt.error.cannot_resume");
             }
-            return new Outcome("Match resuming...", false);
+            return Outcome.ok("top-manhunt.gui.fb.match_resuming");
         }
 
         if ("END".equals(actionType)) {
             if (!manager.isMainHost(source)) {
-                return new Outcome("Only the Main Host can end the match early.", true);
+                return Outcome.fail("top-manhunt.gui.fb.main_host_only.end");
             }
             if (!manager.endMatch()) {
-                return new Outcome("No active match to end.", true);
+                return Outcome.fail("top-manhunt.error.cannot_end");
             }
-            return new Outcome("Match ended early.", false);
+            return Outcome.ok("top-manhunt.gui.fb.match_ended");
         }
 
         if ("RESET".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.RESET)) {
-                return new Outcome("Missing permission to reset.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.reset");
             }
             manager.resetMatch();
-            return new Outcome("Match reset to LOBBY.", false);
+            return Outcome.ok("top-manhunt.gui.fb.match_reset");
         }
 
         if ("BORDER_CHECK".equals(actionType)) {
             PermissionManager.ActorContext actor = manager.buildActorContext(source);
             if (!manager.getPermissions().isMainHost(actor) && !manager.getPermissions().isCoHost(actor)) {
-                return new Outcome("Only hosts can run the stronghold check.", true);
+                return Outcome.fail("top-manhunt.gui.fb.hosts_only");
             }
             BorderMath.StrongholdCheckResult check = manager.getWorldBorderManager().checkCurrentSetup(server, manager);
-            return new Outcome(describeStrongholdFull(check), check.isWarning());
+            return describeStrongholdFull(check);
         }
 
         if ("PRESET_SAVE".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.CHANGE_SETTINGS)) {
-                return new Outcome("Missing permission to save presets.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.settings");
             }
             try {
                 manager.getPresetManager().save(arg1, manager.getSettings());
-                return new Outcome("Saved preset '" + arg1.trim() + "'.", false);
+                return Outcome.ok("top-manhunt.gui.fb.preset_saved", arg1.trim());
             } catch (IllegalArgumentException | IOException ex) {
-                return new Outcome(ex.getMessage(), true);
+                return Outcome.fail("top-manhunt.gui.fb.preset_error", String.valueOf(ex.getMessage()));
             }
         }
 
         if ("PRESET_LOAD".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.CHANGE_SETTINGS)) {
-                return new Outcome("Missing permission to load presets.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.settings");
             }
             if (!state.isSettingsEditable()) {
-                return new Outcome("Settings are locked during a match. Reset first.", true);
+                return Outcome.fail("top-manhunt.gui.fb.settings_locked");
             }
             try {
                 ManhuntSettings loaded = manager.getPresetManager().load(arg1);
@@ -273,174 +288,161 @@ public final class GuiActionHandler {
                 BorderMath.StrongholdCheckResult check = manager.getWorldBorderManager().checkCurrentSetup(server, manager);
                 manager.saveWorldData();
                 if (check.isWarning()) {
-                    return new Outcome("Loaded '" + arg1.trim() + "' (" + describeStrongholdShort(check) + ")", true);
+                    return Outcome.fail("top-manhunt.gui.fb.preset_loaded_warn", arg1.trim(), describeStrongholdShort(check));
                 }
-                return new Outcome("Loaded preset '" + arg1.trim() + "'.", false);
+                return Outcome.ok("top-manhunt.gui.fb.preset_loaded", arg1.trim());
             } catch (IllegalArgumentException | IOException ex) {
-                return new Outcome(ex.getMessage(), true);
+                return Outcome.fail("top-manhunt.gui.fb.preset_error", String.valueOf(ex.getMessage()));
             }
         }
 
         if ("PRESET_DELETE".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.CHANGE_SETTINGS)) {
-                return new Outcome("Missing permission to delete presets.", true);
+                return Outcome.fail("top-manhunt.gui.fb.no_permission.settings");
             }
             try {
                 boolean deleted = manager.getPresetManager().delete(arg1);
                 return deleted
-                        ? new Outcome("Deleted preset '" + arg1.trim() + "'.", false)
-                        : new Outcome("Preset '" + arg1.trim() + "' not found.", true);
+                        ? Outcome.ok("top-manhunt.gui.fb.preset_deleted", arg1.trim())
+                        : Outcome.fail("top-manhunt.command.preset.not_found", arg1.trim());
             } catch (IllegalArgumentException | IOException ex) {
-                return new Outcome(ex.getMessage(), true);
+                return Outcome.fail("top-manhunt.gui.fb.preset_error", String.valueOf(ex.getMessage()));
             }
         }
 
         if ("COHOST_ADD".equals(actionType)) {
             if (!manager.isMainHost(source)) {
-                return new Outcome("Only the Main Host can manage co-hosts.", true);
+                return Outcome.fail("top-manhunt.gui.fb.main_host_only.cohosts");
             }
             ManhuntManager.ResolvedPlayer target = manager.resolvePlayer(arg1);
             if (target == null) {
-                return new Outcome("Player '" + arg1 + "' not found.", true);
+                return Outcome.fail("top-manhunt.error.player_not_found", arg1);
             }
             if (manager.isTargetMainHost(target)) {
-                return new Outcome("Cannot modify co-host status on the Main Host.", true);
+                return Outcome.fail("top-manhunt.error.target_is_main_host");
             }
             manager.getPermissions().addCoHost(target.getUuid(), target.getName());
             manager.saveWorldData();
-            return new Outcome("Added " + target.getName() + " as a co-host.", false);
+            return Outcome.ok("top-manhunt.command.cohost.add.success", target.getName());
         }
 
         if ("COHOST_REMOVE".equals(actionType)) {
             if (!manager.isMainHost(source)) {
-                return new Outcome("Only the Main Host can manage co-hosts.", true);
+                return Outcome.fail("top-manhunt.gui.fb.main_host_only.cohosts");
             }
             ManhuntManager.ResolvedPlayer target = manager.resolvePlayer(arg1);
             if (target == null) {
-                return new Outcome("Player '" + arg1 + "' not found.", true);
+                return Outcome.fail("top-manhunt.error.player_not_found", arg1);
             }
             if (manager.isTargetMainHost(target)) {
-                return new Outcome("Cannot modify co-host status on the Main Host.", true);
+                return Outcome.fail("top-manhunt.error.target_is_main_host");
             }
             boolean removed = manager.getPermissions().removeCoHost(
                     target.getUuid(), target.getName(), target.getVanillaOpLevel() >= 2);
             manager.saveWorldData();
             return removed
-                    ? new Outcome("Removed co-host " + target.getName() + ".", false)
-                    : new Outcome(target.getName() + " is not a co-host.", true);
+                    ? Outcome.ok("top-manhunt.command.cohost.remove.success", target.getName())
+                    : Outcome.fail("top-manhunt.error.not_a_cohost", target.getName());
         }
 
         if ("COHOST_PERM".equals(actionType)) {
             if (!manager.isMainHost(source)) {
-                return new Outcome("Only the Main Host can change co-host permissions.", true);
+                return Outcome.fail("top-manhunt.gui.fb.main_host_only.cohosts");
             }
             ManhuntManager.ResolvedPlayer target = manager.resolvePlayer(arg1);
             if (target == null) {
-                return new Outcome("Player '" + arg1 + "' not found.", true);
+                return Outcome.fail("top-manhunt.error.player_not_found", arg1);
             }
             if (manager.isTargetMainHost(target)) {
-                return new Outcome("Cannot modify co-host permissions on the Main Host.", true);
+                return Outcome.fail("top-manhunt.error.target_is_main_host");
             }
             HostPermission perm = HostPermission.fromKey(arg2);
             if (perm == null) {
-                return new Outcome("Unknown permission: " + arg2, true);
+                return Outcome.fail("top-manhunt.gui.fb.unknown_permission", arg2);
             }
             boolean allowed = "true".equalsIgnoreCase(arg3);
             manager.getPermissions().setCoHostPermission(target.getUuid(), target.getName(), perm, allowed);
             manager.saveWorldData();
-            return new Outcome("Updated " + target.getName() + "." + perm.getKey() + " = " + allowed, false);
+            return Outcome.ok("top-manhunt.gui.fb.cohost_permission", target.getName(), "$perm:" + perm.getKey(), "$bool:" + allowed);
         }
 
         if ("HOST_TRANSFER".equals(actionType)) {
             if (!manager.isMainHost(source)) {
-                return new Outcome("Only the Main Host can transfer Main Host.", true);
+                return Outcome.fail("top-manhunt.gui.fb.main_host_only.transfer");
             }
             ManhuntManager.ResolvedPlayer target = manager.resolvePlayer(arg1);
             if (target == null) {
-                return new Outcome("Player '" + arg1 + "' not found.", true);
+                return Outcome.fail("top-manhunt.error.player_not_found", arg1);
             }
             manager.getPermissions().transferMainHost(target.getUuid(), target.getName());
             manager.saveWorldData();
-            return new Outcome("Transferred Main Host to " + target.getName() + ".", false);
+            return Outcome.ok("top-manhunt.command.host.transfer.success", target.getName());
         }
 
-        return new Outcome("Unknown action: " + actionType, true);
+        return Outcome.fail("top-manhunt.gui.fb.unknown_action", actionType);
     }
 
-    private static String describeTeamError(String errorKey) {
-        if ("top-manhunt.error.lobby_only".equals(errorKey)) {
-            return "Only allowed in LOBBY state.";
+    private static Outcome describeTeamError(String errorKey) {
+        if (errorKey == null || !errorKey.startsWith("top-manhunt.")) {
+            return Outcome.fail("top-manhunt.gui.fb.operation_failed");
         }
-        if ("top-manhunt.error.match_ended_reset_required".equals(errorKey)) {
-            return "Match ended. Reset before changing teams.";
-        }
-        if ("top-manhunt.error.cannot_add_runner_mid_match".equals(errorKey)) {
-            return "Players cannot be added as runners mid-match.";
-        }
-        if ("top-manhunt.error.team_locked_mid_match".equals(errorKey)) {
-            return "Mid-match, only spectators can be added as hunters.";
-        }
-        if ("top-manhunt.error.no_pending_request".equals(errorKey)) {
-            return "No pending request for that player.";
-        }
-        if ("top-manhunt.error.randomize_need_two_players".equals(errorKey)) {
-            return "Need at least 2 players to randomize teams.";
-        }
-        if ("top-manhunt.error.randomize_too_many_runners".equals(errorKey)) {
-            return "Runner count must be less than player count.";
-        }
-        return errorKey == null ? "Operation failed." : errorKey;
+        return Outcome.fail(errorKey);
     }
 
-    private static String describeStartFailure(MinecraftServer server, ManhuntManager manager) {
+    private static Outcome describeStartFailure(MinecraftServer server, ManhuntManager manager) {
         if (manager.getStateMachine().getState() != MatchState.LOBBY) {
-            return "Match can only start in LOBBY state.";
+            return Outcome.fail("top-manhunt.error.cannot_start");
         }
         if (!manager.getTeams().hasMinimumTeams()) {
-            return "Need at least 1 runner and 1 hunter to start.";
+            return Outcome.fail("top-manhunt.error.need_runner_and_hunter");
         }
         BorderMath.StrongholdCheckResult check = manager.getWorldBorderManager().getLastStrongholdCheck();
         if (manager.getSettings().centerMode == SettingEnums.CenterMode.RANDOM) {
-            return "Could not find dry land with a stronghold after 50 random attempts.";
+            return Outcome.fail("top-manhunt.error.random_center_failed", "50");
         }
         if (check != null && check.isBlocking() && !manager.getSettings().borderAllowStartWithoutStronghold) {
-            return describeStrongholdShort(check);
+            return Outcome.fail("top-manhunt.gui.fb.start_blocked", describeStrongholdShort(check));
         }
-        return "Cannot start match in current state.";
+        return Outcome.fail("top-manhunt.error.cannot_start");
     }
 
+    /** Returns a nested-translation argument ({@code $tr:key␟args}) describing a stronghold warning. */
     private static String describeStrongholdShort(BorderMath.StrongholdCheckResult check) {
+        String dist = Long.toString(Math.round(check.getDistanceFromCenter()));
         if (check.getStatus() == BorderMath.StrongholdStatus.WARNING_NO_STRONGHOLD_IN_WORLD) {
-            return "No stronghold found in world";
+            return "$tr:top-manhunt.gui.stronghold.short.none";
         }
         if (check.getStatus() == BorderMath.StrongholdStatus.WARNING_OUTSIDE_BORDER) {
-            return "Stronghold is ~" + Math.round(check.getDistanceFromCenter()) + " blocks out (outside border)";
+            return "$tr:top-manhunt.gui.stronghold.short.outside" + SEP + dist;
         }
         if (check.getStatus() == BorderMath.StrongholdStatus.WARNING_TOO_FAR_OFF_BORDER) {
-            return "Stronghold is ~" + Math.round(check.getDistanceFromCenter()) + " blocks away (> 3000)";
+            return "$tr:top-manhunt.gui.stronghold.short.far" + SEP + dist;
         }
         if (check.getStatus() == BorderMath.StrongholdStatus.RANDOM_DEFERRED) {
-            return "Random center mode: stronghold reachable";
+            return "$tr:top-manhunt.gui.stronghold.short.random";
         }
-        return "Stronghold OK (~" + Math.round(check.getDistanceFromCenter()) + " blocks)";
+        return "$tr:top-manhunt.gui.stronghold.short.ok" + SEP + dist;
     }
 
-    private static String describeStrongholdFull(BorderMath.StrongholdCheckResult check) {
+    private static Outcome describeStrongholdFull(BorderMath.StrongholdCheckResult check) {
         if (check == null) {
-            return "Stronghold check unavailable.";
+            return Outcome.fail("top-manhunt.gui.fb.stronghold.unavailable");
         }
         if (check.getStatus() == BorderMath.StrongholdStatus.RANDOM_DEFERRED) {
-            return String.format(Locale.ROOT, "Random center (%d-%d): stronghold reachable inside border.",
-                    Integer.valueOf(check.getCheckedCenterX()), Integer.valueOf(check.getCheckedCenterZ()));
+            return Outcome.ok("top-manhunt.gui.fb.stronghold.random");
         }
         if (!check.isStrongholdFound()) {
-            return "WARNING: No stronghold found in world!";
+            return Outcome.fail("top-manhunt.gui.fb.stronghold.none");
         }
-        String coords = "(" + check.getStrongholdX() + ", " + check.getStrongholdZ() + ")";
-        int dist = (int) Math.round(check.getDistanceFromCenter());
+        String x = Integer.toString(check.getStrongholdX());
+        String z = Integer.toString(check.getStrongholdZ());
+        String dist = Long.toString(Math.round(check.getDistanceFromCenter()));
         if (check.getStatus() == BorderMath.StrongholdStatus.OK) {
-            return "Stronghold OK at " + coords + " (" + dist + " blocks from center).";
+            return Outcome.ok("top-manhunt.gui.fb.stronghold.ok", x, z, dist);
         }
-        return "WARNING: Stronghold at " + coords + " is " + dist + " blocks away (" + check.getStatus().name() + ").";
+        if (check.getStatus() == BorderMath.StrongholdStatus.WARNING_OUTSIDE_BORDER) {
+            return Outcome.fail("top-manhunt.gui.fb.stronghold.outside", x, z, dist);
+        }
+        return Outcome.fail("top-manhunt.gui.fb.stronghold.far", x, z, dist);
     }
 }
