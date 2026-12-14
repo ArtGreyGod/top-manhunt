@@ -2,6 +2,11 @@
 
 A customizable **Minecraft 1.16.1 Fabric** Manhunt mod built around a single mod JAR for the host/server and every client.
 
+<p align="center">
+  <img src="docs/screenshots/control-panel-teams.png" alt="TOP Manhunt control panel, Teams tab" width="49%">
+  <img src="docs/screenshots/hud-paused.png" alt="In-game HUD with tracker, runner lives and alert banners" width="49%">
+</p>
+
 ## Requirements
 
 - **Minecraft:** `1.16.1`
@@ -55,6 +60,16 @@ A customizable **Minecraft 1.16.1 Fabric** Manhunt mod built around a single mod
   - Which elements to show (anything the host has turned off for everyone is greyed out)
 - The **HUD** shows the match timer and state, a tracking compass with distance and dimension, each runner's lives as hearts, and the team lists. Pause, countdown, head-start, time-limit and outside-border alerts appear as banners at the top of the screen (below any boss bar). In the top-right position the panel moves down out of the way of potion effect icons.
 - **Switch spectator camera** keybind (unbound by default, or `/manhunt spectate locked|free`) switches between locked runner-following and free camera when `spectator.allowSecondaryMode` is `true`.
+
+### Screenshots
+
+| **Rules:** grouped settings with On/Off and option buttons | **World:** match center, border and stronghold check |
+|---|---|
+| ![Rules tab](docs/screenshots/control-panel-rules.png) | ![World tab](docs/screenshots/control-panel-world.png) |
+| **Hosts:** co-hosts and their permissions | **Player view:** read-only during a live match |
+| ![Hosts tab](docs/screenshots/control-panel-hosts.png) | ![Read-only view](docs/screenshots/control-panel-read-only.png) |
+| **HUD layout:** live preview while you move and resize it | **HUD (runner):** head-start banner and nearest-hunter tracker |
+| ![HUD layout screen](docs/screenshots/hud-layout.png) | ![Runner HUD during head start](docs/screenshots/hud-head-start.png) |
 
 ### Starter Presets
 
