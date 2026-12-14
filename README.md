@@ -18,11 +18,11 @@ A Manhunt mod for **Minecraft 1.16.1 (Fabric)**. Runners try to beat the Ender D
 
 ## Installation (Friends & Server)
 
-1. Download `top-manhunt-0.2.0.jar` from [Releases](../../releases) (or build with `./gradlew build`).
+1. Download `top-manhunt-0.2.1.jar` from [Releases](../../releases) (or build with `./gradlew build`).
 2. Install Fabric for **Minecraft 1.16.1** (recommended: Prism Launcher).
 3. Place **both** into the `mods/` folder on the host/server **and every friend's client**:
    - `fabric-api-0.18.0+build.387-1.16.1.jar`
-   - `top-manhunt-0.2.0.jar`
+   - `top-manhunt-0.2.1.jar`
 4. When someone joins, the mod checks their TOP Manhunt version. Anyone without the mod, or on a different version, is turned away with a message saying which version to install.
 
 ---
