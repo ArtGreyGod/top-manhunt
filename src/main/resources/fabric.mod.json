@@ -7,6 +7,10 @@
   "authors": [
     "ArtGreyGod"
   ],
+  "contact": {
+    "sources": "https://github.com/ArtGreyGod/top-manhunt",
+    "issues": "https://github.com/ArtGreyGod/top-manhunt/issues"
+  },
   "license": "All Rights Reserved",
   "icon": "assets/top-manhunt/icon.png",
   "environment": "*",

@@ -185,6 +185,11 @@ public class ManhuntManager {
             serverConfig = new ServerConfig();
         }
         PresetManager presetManager = new PresetManager(configDir);
+        try {
+            presetManager.ensureDefaultPresets();
+        } catch (IOException ex) {
+            TopManhuntMod.LOGGER.warn("Failed to seed starter presets in config/top-manhunt/presets", ex);
+        }
         ManhuntWorldData worldData = ManhuntWorldData.getOrCreate(server);
         ManhuntManager manager = new ManhuntManager(server, serverConfig, presetManager, worldData);
         INSTANCES.put(server, manager);

@@ -23,6 +23,36 @@ public class PresetManager {
         return presetsDir;
     }
 
+    public void ensureDefaultPresets() throws IOException {
+        if (Files.exists(presetsDir)) {
+            return;
+        }
+        Files.createDirectories(presetsDir);
+
+        ManhuntSettings casual = new ManhuntSettings();
+        save("Casual 3 Lives", casual);
+
+        ManhuntSettings sweaty = new ManhuntSettings();
+        sweaty.livesRunner = 1;
+        sweaty.startHeadStartSeconds = 15;
+        sweaty.compassUpdateMode = SettingEnums.CompassUpdateMode.MANUAL;
+        sweaty.compassCrossDimensionMode = SettingEnums.CrossDimensionMode.LAST_PORTAL;
+        sweaty.borderType = SettingEnums.BorderType.HARD;
+        sweaty.borderSize = 10000;
+        sweaty.hudHideRunnerLivesFromHunters = true;
+        sweaty.disconnectPenaltyEnabled = true;
+        save("Sweaty 1 Life", sweaty);
+
+        ManhuntSettings classic = new ManhuntSettings();
+        classic.livesRunner = 3;
+        classic.startHeadStartSeconds = 30;
+        classic.borderType = SettingEnums.BorderType.OFF;
+        classic.centerMode = SettingEnums.CenterMode.WORLD_SPAWN;
+        classic.compassCrossDimensionMode = SettingEnums.CrossDimensionMode.SPIN;
+        classic.hudAllowDistance = false;
+        save("Classic Unlimited", classic);
+    }
+
     public static String validateName(String rawName) {
         if (rawName == null) {
             throw new IllegalArgumentException("Preset name cannot be empty");

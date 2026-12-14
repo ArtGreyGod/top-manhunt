@@ -5,7 +5,6 @@
   "key.top-manhunt.toggle_spectate": "Toggle Spectator Camera Mode",
   "top-manhunt.gui.title": "TOP Manhunt",
   "top-manhunt.client_options.title": "TOP Manhunt - HUD Layout Options",
-  "top-manhunt.gui.not_ready": "Settings GUI synced.",
 
   "top-manhunt.role.main_host": "Main Host",
   "top-manhunt.role.co_host": "Co-Host",

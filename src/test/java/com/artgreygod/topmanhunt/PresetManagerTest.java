@@ -2,6 +2,7 @@ package com.artgreygod.topmanhunt;
 
 import com.artgreygod.topmanhunt.config.ManhuntSettings;
 import com.artgreygod.topmanhunt.config.PresetManager;
+import com.artgreygod.topmanhunt.config.SettingEnums;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -46,5 +47,32 @@ class PresetManagerTest {
         assertThrows(IllegalArgumentException.class, () -> pm.save("bad/name", sweaty));
         assertThrows(IllegalArgumentException.class, () -> pm.save("bad.dot", sweaty));
         assertThrows(IllegalArgumentException.class, () -> pm.save("   ", sweaty));
+    }
+
+    @Test
+    void ensureDefaultPresetsSeedsOnceAndRespectsDeletions() throws Exception {
+        PresetManager pm = new PresetManager(tempDir);
+        pm.ensureDefaultPresets();
+
+        assertEquals(Arrays.asList("Casual 3 Lives", "Classic Unlimited", "Sweaty 1 Life"), pm.list());
+
+        ManhuntSettings casual = pm.load("Casual 3 Lives");
+        assertEquals(3, casual.livesRunner);
+        assertEquals(SettingEnums.BorderType.SOFT, casual.borderType);
+
+        ManhuntSettings sweaty = pm.load("Sweaty 1 Life");
+        assertEquals(1, sweaty.livesRunner);
+        assertEquals(SettingEnums.BorderType.HARD, sweaty.borderType);
+        assertEquals(SettingEnums.CompassUpdateMode.MANUAL, sweaty.compassUpdateMode);
+        assertTrue(sweaty.hudHideRunnerLivesFromHunters);
+        assertTrue(sweaty.disconnectPenaltyEnabled);
+
+        ManhuntSettings classic = pm.load("Classic Unlimited");
+        assertEquals(SettingEnums.BorderType.OFF, classic.borderType);
+        assertFalse(classic.hudAllowDistance);
+
+        assertTrue(pm.delete("Sweaty 1 Life"));
+        pm.ensureDefaultPresets();
+        assertEquals(Arrays.asList("Casual 3 Lives", "Classic Unlimited"), pm.list());
     }
 }
