@@ -3,17 +3,40 @@ package com.artgreygod.topmanhunt;
 import com.artgreygod.topmanhunt.command.ManhuntCommands;
 import com.artgreygod.topmanhunt.config.SettingsRegistry;
 import com.artgreygod.topmanhunt.core.ManhuntTeam;
+import com.artgreygod.topmanhunt.core.MatchRuntimeData;
 import com.artgreygod.topmanhunt.core.MatchState;
+import com.artgreygod.topmanhunt.core.WinOutcome;
+import com.artgreygod.topmanhunt.core.WinReason;
 import com.artgreygod.topmanhunt.net.ManhuntPackets;
 import com.artgreygod.topmanhunt.server.ManhuntManager;
 import com.artgreygod.topmanhunt.server.ScoreboardTeamSync;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.ItemStack;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.ServerCommandSource;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
+import net.minecraft.util.TypedActionResult;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.world.World;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -49,6 +72,7 @@ public class TopManhuntMod implements ModInitializer {
         LOGGER.info("Initializing TOP Manhunt {} (protocol v{})", getModVersion(), PROTOCOL_VERSION);
         ManhuntPackets.registerServerReceivers();
         ManhuntCommands.register();
+        registerInteractionCallbacks();
 
         ServerLifecycleEvents.SERVER_STARTED.register(new ServerLifecycleEvents.ServerStarted() {
             @Override
@@ -85,6 +109,92 @@ public class TopManhuntMod implements ModInitializer {
                 if (Boolean.getBoolean(SMOKE_TEST_PROPERTY) && smokeFailed) {
                     System.exit(1);
                 }
+            }
+        });
+    }
+
+    private void registerInteractionCallbacks() {
+        AttackBlockCallback.EVENT.register(new AttackBlockCallback() {
+            @Override
+            public ActionResult interact(PlayerEntity player, World world, Hand hand, BlockPos pos, Direction direction) {
+                if (player instanceof ServerPlayerEntity) {
+                    ServerPlayerEntity sp = (ServerPlayerEntity) player;
+                    ManhuntManager manager = ManhuntManager.get(sp.server);
+                    if (manager != null && manager.shouldFreezePlayer(sp)) {
+                        return ActionResult.FAIL;
+                    }
+                }
+                return ActionResult.PASS;
+            }
+        });
+
+        PlayerBlockBreakEvents.BEFORE.register(new PlayerBlockBreakEvents.Before() {
+            @Override
+            public boolean beforeBlockBreak(World world, PlayerEntity player, BlockPos pos, BlockState state, BlockEntity blockEntity) {
+                if (player instanceof ServerPlayerEntity) {
+                    ServerPlayerEntity sp = (ServerPlayerEntity) player;
+                    ManhuntManager manager = ManhuntManager.get(sp.server);
+                    if (manager != null && manager.shouldFreezePlayer(sp)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        });
+
+        UseBlockCallback.EVENT.register(new UseBlockCallback() {
+            @Override
+            public ActionResult interact(PlayerEntity player, World world, Hand hand, BlockHitResult hitResult) {
+                if (player instanceof ServerPlayerEntity) {
+                    ServerPlayerEntity sp = (ServerPlayerEntity) player;
+                    ManhuntManager manager = ManhuntManager.get(sp.server);
+                    if (manager != null) {
+                        if (manager.getSpectatorManager().isLockedSpectator(manager, sp)) {
+                            manager.getSpectatorManager().cycleTarget(sp.server, manager, sp, 1);
+                            return ActionResult.FAIL;
+                        }
+                        if (manager.shouldFreezePlayer(sp)) {
+                            return ActionResult.FAIL;
+                        }
+                    }
+                }
+                return ActionResult.PASS;
+            }
+        });
+
+        UseItemCallback.EVENT.register(new UseItemCallback() {
+            @Override
+            public TypedActionResult<ItemStack> interact(PlayerEntity player, World world, Hand hand) {
+                ItemStack stack = player.getStackInHand(hand);
+                if (player instanceof ServerPlayerEntity) {
+                    ServerPlayerEntity sp = (ServerPlayerEntity) player;
+                    ManhuntManager manager = ManhuntManager.get(sp.server);
+                    if (manager != null && manager.shouldFreezePlayer(sp)) {
+                        return TypedActionResult.fail(stack);
+                    }
+                }
+                return TypedActionResult.pass(stack);
+            }
+        });
+
+        AttackEntityCallback.EVENT.register(new AttackEntityCallback() {
+            @Override
+            public ActionResult interact(PlayerEntity player, World world, Hand hand, Entity entity, EntityHitResult hitResult) {
+                if (player instanceof ServerPlayerEntity) {
+                    ServerPlayerEntity sp = (ServerPlayerEntity) player;
+                    ManhuntManager manager = ManhuntManager.get(sp.server);
+                    if (manager != null) {
+                        if (manager.getSpectatorManager().isLockedSpectator(manager, sp)) {
+                            manager.getSpectatorManager().cycleTarget(sp.server, manager, sp, -1);
+                            return ActionResult.FAIL;
+                        }
+                        if (manager.shouldFreezePlayer(sp)) {
+                            return ActionResult.FAIL;
+                        }
+                        manager.onPlayerAttackEntity(sp);
+                    }
+                }
+                return ActionResult.PASS;
             }
         });
     }
@@ -135,6 +245,8 @@ public class TopManhuntMod implements ModInitializer {
             SettingsRegistry.set(manager.getSettings(), "lives.runner", "3");
             manager.getPresetManager().delete("ci_smoke_preset");
 
+            SettingsRegistry.set(manager.getSettings(), "lives.overrides.SmokeRunner", "2");
+
             ServerCommandSource consoleSource = server.getCommandSource();
             server.getCommandManager().execute(consoleSource, "/manhunt status");
             server.getCommandManager().execute(consoleSource, "/manhunt settings get lives.runner");
@@ -143,17 +255,54 @@ public class TopManhuntMod implements ModInitializer {
             if (!manager.startMatch() || !manager.getStateMachine().getState().isActiveMatch()) {
                 throw new IllegalStateException("Failed to start match during smoke test");
             }
+            if (manager.getRuntimeData().getLives(runnerId) != 2) {
+                throw new IllegalStateException("Runner override lives did not initialize to 2");
+            }
             if (!manager.pauseMatch("Smoke test pause") || manager.getStateMachine().getState() != MatchState.PAUSED) {
                 throw new IllegalStateException("Failed to pause match during smoke test");
             }
             if (!manager.resumeMatch()) {
                 throw new IllegalStateException("Failed to resume match during smoke test");
             }
-            manager.resetMatch();
-            if (manager.getStateMachine().getState() != MatchState.LOBBY) {
-                throw new IllegalStateException("Failed to reset match back to LOBBY");
+
+            // M2 smoke: runner loses both lives -> elimination -> HUNTERS_WIN
+            MatchRuntimeData.DeathOutcome d1 = manager.getRuntimeData().recordRunnerDeath(
+                    runnerId, "SmokeRunner", 100L, hunterId, "SmokeHunter", "slain by SmokeHunter", manager.getTeams());
+            if (d1.getRemainingLives() != 1 || d1.isNewlyEliminated() || d1.isAllRunnersEliminated()) {
+                throw new IllegalStateException("Unexpected first runner death outcome");
+            }
+            MatchRuntimeData.DeathOutcome d2 = manager.getRuntimeData().recordRunnerDeath(
+                    runnerId, "SmokeRunner", 200L, hunterId, "SmokeHunter", "slain by SmokeHunter", manager.getTeams());
+            if (d2.getRemainingLives() != 0 || !d2.isNewlyEliminated() || !d2.isAllRunnersEliminated()) {
+                throw new IllegalStateException("Unexpected elimination outcome");
+            }
+            manager.finishMatch(WinOutcome.HUNTERS_WIN, WinReason.ALL_RUNNERS_ELIMINATED);
+            if (manager.getStateMachine().getState() != MatchState.ENDED) {
+                throw new IllegalStateException("Match should be ENDED after elimination");
             }
 
+            manager.resetMatch();
+            if (manager.getStateMachine().getState() != MatchState.LOBBY || manager.getRuntimeData().getLives(runnerId) != 0) {
+                throw new IllegalStateException("Failed to reset match and runtime data back to LOBBY");
+            }
+
+            // M2 smoke: dragon death during active match -> RUNNERS_WIN
+            SettingsRegistry.set(manager.getSettings(), "start.countdownSeconds", "0");
+            SettingsRegistry.set(manager.getSettings(), "start.headStartSeconds", "0");
+            if (!manager.startMatch() || manager.getStateMachine().getState() != MatchState.RUNNING) {
+                throw new IllegalStateException("Failed to start immediate RUNNING match");
+            }
+            manager.onDragonDied(null, DamageSource.OUT_OF_WORLD);
+            if (manager.getStateMachine().getState() != MatchState.ENDED
+                    || manager.getRuntimeData().getWinOutcome() != WinOutcome.RUNNERS_WIN
+                    || manager.getRuntimeData().getWinReason() != WinReason.DRAGON_KILLED) {
+                throw new IllegalStateException("Dragon death did not trigger RUNNERS_WIN");
+            }
+
+            manager.resetMatch();
+            SettingsRegistry.set(manager.getSettings(), "start.countdownSeconds", "10");
+            SettingsRegistry.set(manager.getSettings(), "start.headStartSeconds", "30");
+            SettingsRegistry.set(manager.getSettings(), "lives.overrides", "clear");
             manager.getTeams().setTeam(runnerId, "SmokeRunner", ManhuntTeam.SPECTATOR);
             manager.getTeams().setTeam(hunterId, "SmokeHunter", ManhuntTeam.SPECTATOR);
             ScoreboardTeamSync.removePlayerFromManhuntTeams(server, "SmokeRunner");

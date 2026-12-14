@@ -1,7 +1,11 @@
 package com.artgreygod.topmanhunt.mixin;
 
 import com.artgreygod.topmanhunt.server.ManhuntManager;
+import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerInputC2SPacket;
+import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
+import net.minecraft.network.packet.c2s.play.SpectatorTeleportC2SPacket;
 import net.minecraft.server.network.ServerPlayNetworkHandler;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
@@ -47,6 +51,50 @@ public abstract class ServerPlayNetworkHandlerMixin {
         double dz = targetZ - locked[2];
         if ((dx * dx + dy * dy + dz * dz) > 0.0025) {
             ci.cancel();
+        }
+    }
+
+    @Inject(method = "onSpectatorTeleport", at = @At("HEAD"), cancellable = true)
+    private void topmanhunt$onSpectatorTeleport(SpectatorTeleportC2SPacket packet, CallbackInfo ci) {
+        if (this.player == null) {
+            return;
+        }
+        ManhuntManager manager = ManhuntManager.get(this.player.server);
+        if (manager != null && manager.getSpectatorManager().isLockedSpectator(manager, this.player)) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "onHandSwing", at = @At("HEAD"))
+    private void topmanhunt$onHandSwing(HandSwingC2SPacket packet, CallbackInfo ci) {
+        if (this.player == null) {
+            return;
+        }
+        ManhuntManager manager = ManhuntManager.get(this.player.server);
+        if (manager != null && manager.getSpectatorManager().isLockedSpectator(manager, this.player)) {
+            manager.getSpectatorManager().cycleTarget(this.player.server, manager, this.player, -1);
+        }
+    }
+
+    @Inject(method = "onPlayerInteractItem", at = @At("HEAD"))
+    private void topmanhunt$onPlayerInteractItem(PlayerInteractItemC2SPacket packet, CallbackInfo ci) {
+        if (this.player == null) {
+            return;
+        }
+        ManhuntManager manager = ManhuntManager.get(this.player.server);
+        if (manager != null && manager.getSpectatorManager().isLockedSpectator(manager, this.player)) {
+            manager.getSpectatorManager().cycleTarget(this.player.server, manager, this.player, 1);
+        }
+    }
+
+    @Inject(method = "onPlayerInput", at = @At("TAIL"))
+    private void topmanhunt$onPlayerInput(PlayerInputC2SPacket packet, CallbackInfo ci) {
+        if (this.player == null || !packet.isSneaking()) {
+            return;
+        }
+        ManhuntManager manager = ManhuntManager.get(this.player.server);
+        if (manager != null && manager.getSpectatorManager().isLockedSpectator(manager, this.player)) {
+            manager.getSpectatorManager().resyncCameraPacket(this.player);
         }
     }
 }

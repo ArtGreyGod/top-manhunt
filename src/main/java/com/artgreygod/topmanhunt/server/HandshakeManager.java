@@ -115,8 +115,11 @@ public class HandshakeManager {
         verified.add(uuid);
         if (entry != null) {
             ManhuntManager manager = ManhuntManager.get(player.server);
-            if (manager == null || !manager.getStateMachine().getState().isActiveMatch()) {
+            if (manager == null || (!manager.getStateMachine().getState().isActiveMatch()
+                    && manager.getStateMachine().getState() != com.artgreygod.topmanhunt.core.MatchState.ENDED)) {
                 player.setGameMode(entry.previousGameMode);
+            } else {
+                manager.onHandshakeVerified(player);
             }
         }
     }

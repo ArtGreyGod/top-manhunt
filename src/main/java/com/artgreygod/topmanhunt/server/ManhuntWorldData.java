@@ -2,6 +2,7 @@ package com.artgreygod.topmanhunt.server;
 
 import com.artgreygod.topmanhunt.TopManhuntMod;
 import com.artgreygod.topmanhunt.config.ManhuntSettings;
+import com.artgreygod.topmanhunt.core.MatchRuntimeData;
 import com.artgreygod.topmanhunt.core.MatchStateMachine;
 import com.artgreygod.topmanhunt.core.PermissionManager;
 import com.artgreygod.topmanhunt.core.TeamManager;
@@ -19,6 +20,7 @@ public class ManhuntWorldData extends PersistentState {
     private PermissionManager permissions = new PermissionManager();
     private TeamManager teams = new TeamManager();
     private MatchStateMachine stateMachine = new MatchStateMachine();
+    private MatchRuntimeData runtimeData = new MatchRuntimeData();
 
     public ManhuntWorldData() {
         super(STATE_ID);
@@ -55,6 +57,10 @@ public class ManhuntWorldData extends PersistentState {
         return stateMachine;
     }
 
+    public MatchRuntimeData getRuntimeData() {
+        return runtimeData;
+    }
+
     @Override
     public void fromTag(CompoundTag tag) {
         if (tag == null) {
@@ -77,6 +83,9 @@ public class ManhuntWorldData extends PersistentState {
         if (tag.contains("matchState")) {
             stateMachine = MatchStateMachine.fromJson(tag.getString("matchState"));
         }
+        if (tag.contains("runtimeData")) {
+            runtimeData = MatchRuntimeData.fromJson(tag.getString("runtimeData"));
+        }
         if (stateMachine.onWorldReload()) {
             markDirty();
         }
@@ -89,6 +98,7 @@ public class ManhuntWorldData extends PersistentState {
         tag.putString("permissions", permissions.toJson());
         tag.putString("teams", teams.toJson());
         tag.putString("matchState", stateMachine.toJson());
+        tag.putString("runtimeData", runtimeData.toJson());
         return tag;
     }
 }

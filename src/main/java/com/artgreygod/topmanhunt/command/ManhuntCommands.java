@@ -1136,6 +1136,9 @@ public final class ManhuntCommands {
             source.sendError(new TranslatableText("top-manhunt.error.invalid_spectate_mode", modeRaw));
             return 0;
         }
+        manager.getRuntimeData().setSpectatorModeOverride(player.getUuid(), mode);
+        manager.getSpectatorManager().onModeChanged(source.getMinecraftServer(), manager, player, mode);
+        manager.saveWorldData();
         source.sendFeedback(new TranslatableText("top-manhunt.command.spectate.set", mode.name()), false);
         return 1;
     }
