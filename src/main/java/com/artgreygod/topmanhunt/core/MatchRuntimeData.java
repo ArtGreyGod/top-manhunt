@@ -9,6 +9,7 @@ import com.google.gson.JsonSyntaxException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -50,8 +51,9 @@ public class MatchRuntimeData {
     private String dragonKiller = "";
     private WinOutcome winOutcome = null;
     private WinReason winReason = WinReason.NONE;
+    private Boolean savedDoDaylightCycle = null;
     private final Map<UUID, SettingEnums.SpectatorMode> spectatorModeOverrides = new LinkedHashMap<UUID, SettingEnums.SpectatorMode>();
-    private final Map<UUID, Long> invulnerabilityEndTick = new HashMap<UUID, Long>();
+    private final Map<UUID, Integer> invulnerabilityRemainingTicks = new HashMap<UUID, Integer>();
 
     public void initializeForStart(TeamManager teams, ManhuntSettings settings) {
         clearForReset();
@@ -150,6 +152,14 @@ public class MatchRuntimeData {
         return winReason;
     }
 
+    public Boolean getSavedDoDaylightCycle() {
+        return savedDoDaylightCycle;
+    }
+
+    public void setSavedDoDaylightCycle(Boolean savedDoDaylightCycle) {
+        this.savedDoDaylightCycle = savedDoDaylightCycle;
+    }
+
     public boolean isTimeLimitReached(long elapsedMatchTicks, ManhuntSettings settings) {
         if (settings == null || !settings.timeLimitEnabled) {
             return false;
@@ -158,31 +168,40 @@ public class MatchRuntimeData {
         return elapsedMatchTicks >= limitTicks;
     }
 
-    public void grantInvulnerability(UUID playerUuid, long currentServerTick, int seconds) {
+    public void grantInvulnerability(UUID playerUuid, int seconds) {
         if (playerUuid == null || seconds <= 0) {
             return;
         }
-        invulnerabilityEndTick.put(playerUuid, Long.valueOf(currentServerTick + (long) seconds * 20L));
+        invulnerabilityRemainingTicks.put(playerUuid, Integer.valueOf(seconds * 20));
     }
 
-    public boolean isInvulnerable(UUID playerUuid, long currentServerTick) {
+    public boolean isInvulnerable(UUID playerUuid) {
         if (playerUuid == null) {
             return false;
         }
-        Long until = invulnerabilityEndTick.get(playerUuid);
-        if (until == null) {
-            return false;
-        }
-        if (currentServerTick >= until.longValue()) {
-            invulnerabilityEndTick.remove(playerUuid);
-            return false;
-        }
-        return true;
+        Integer remaining = invulnerabilityRemainingTicks.get(playerUuid);
+        return remaining != null && remaining.intValue() > 0;
     }
 
     public void clearInvulnerability(UUID playerUuid) {
         if (playerUuid != null) {
-            invulnerabilityEndTick.remove(playerUuid);
+            invulnerabilityRemainingTicks.remove(playerUuid);
+        }
+    }
+
+    public void tickActiveTimers() {
+        if (invulnerabilityRemainingTicks.isEmpty()) {
+            return;
+        }
+        Iterator<Map.Entry<UUID, Integer>> it = invulnerabilityRemainingTicks.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<UUID, Integer> entry = it.next();
+            int next = entry.getValue().intValue() - 1;
+            if (next <= 0) {
+                it.remove();
+            } else {
+                entry.setValue(Integer.valueOf(next));
+            }
         }
     }
 
@@ -218,8 +237,9 @@ public class MatchRuntimeData {
         dragonKiller = "";
         winOutcome = null;
         winReason = WinReason.NONE;
+        savedDoDaylightCycle = null;
         spectatorModeOverrides.clear();
-        invulnerabilityEndTick.clear();
+        invulnerabilityRemainingTicks.clear();
     }
 
     public String toJson() {
@@ -246,6 +266,7 @@ public class MatchRuntimeData {
         data.dragonKiller = dragonKiller;
         data.winOutcome = winOutcome == null ? null : winOutcome.name();
         data.winReason = winReason == null ? WinReason.NONE.name() : winReason.name();
+        data.savedDoDaylightCycle = savedDoDaylightCycle;
         for (Map.Entry<UUID, SettingEnums.SpectatorMode> entry : spectatorModeOverrides.entrySet()) {
             data.spectatorModeOverrides.put(entry.getKey().toString(), entry.getValue().name());
         }
@@ -315,6 +336,7 @@ public class MatchRuntimeData {
                     runtime.winReason = WinReason.NONE;
                 }
             }
+            runtime.savedDoDaylightCycle = data.savedDoDaylightCycle;
             if (data.spectatorModeOverrides != null) {
                 for (Map.Entry<String, String> entry : data.spectatorModeOverrides.entrySet()) {
                     UUID id = parseUuid(entry.getKey());
@@ -361,6 +383,7 @@ public class MatchRuntimeData {
         String dragonKiller = "";
         String winOutcome;
         String winReason = WinReason.NONE.name();
+        Boolean savedDoDaylightCycle;
         Map<String, String> spectatorModeOverrides = new LinkedHashMap<String, String>();
     }
 }

@@ -1,5 +1,6 @@
 package com.artgreygod.topmanhunt.mixin;
 
+import com.artgreygod.topmanhunt.core.MatchState;
 import com.artgreygod.topmanhunt.server.ManhuntManager;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
@@ -25,7 +26,8 @@ public abstract class ScreenHandlerMixin {
             return;
         }
         ScreenHandler handler = (ScreenHandler) (Object) this;
-        if (manager.getCompassManager().shouldCancelSlotClick(handler, slotIndex, clickData, actionType, serverPlayer, manager)) {
+        if (manager.getStateMachine().getState() == MatchState.PAUSED
+                || manager.getCompassManager().shouldCancelSlotClick(handler, slotIndex, clickData, actionType, serverPlayer, manager)) {
             manager.getCompassManager().resyncInventoryAfterBlockedClick(handler, serverPlayer);
             cir.setReturnValue(ItemStack.EMPTY);
         }

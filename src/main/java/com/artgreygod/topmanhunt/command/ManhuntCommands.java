@@ -528,6 +528,16 @@ public final class ManhuntCommands {
                 settings.borderType.name(),
                 Integer.valueOf(settings.borderSize)
         ), false);
+        if (sm.getState() == MatchState.PAUSED) {
+            String reason = sm.getPauseReason().isEmpty() ? "Paused" : sm.getPauseReason();
+            source.sendFeedback(new TranslatableText("top-manhunt.command.status.paused", reason)
+                    .formatted(Formatting.YELLOW), false);
+        }
+        List<String> offlineRunners = manager.getDisconnectTracker().getOfflineRunnerNames();
+        if (!offlineRunners.isEmpty()) {
+            source.sendFeedback(new TranslatableText("top-manhunt.command.status.offline_runners", joinOrNone(offlineRunners))
+                    .formatted(Formatting.YELLOW), false);
+        }
         return 1;
     }
 
@@ -583,7 +593,7 @@ public final class ManhuntCommands {
             source.sendError(new TranslatableText("top-manhunt.error.no_permission"));
             return 0;
         }
-        if (!manager.resumeMatch()) {
+        if (!manager.resumeMatch(source.getName())) {
             source.sendError(new TranslatableText("top-manhunt.error.cannot_resume"));
             return 0;
         }
@@ -1155,21 +1165,11 @@ public final class ManhuntCommands {
             return 0;
         }
         ServerPlayerEntity sender = source.getPlayer();
-        ManhuntTeam senderTeam = manager.getTeams().getTeam(sender.getUuid());
-        Formatting teamColor = senderTeam == ManhuntTeam.RUNNER ? Formatting.GREEN
-                : (senderTeam == ManhuntTeam.HUNTER ? Formatting.RED : Formatting.GRAY);
-        Text formatted = new TranslatableText("top-manhunt.chat.team_format",
-                senderTeam.getKey().toUpperCase(Locale.ROOT),
-                sender.getDisplayName(),
-                message).formatted(teamColor);
-
-        MinecraftServer server = source.getMinecraftServer();
-        for (ServerPlayerEntity recipient : server.getPlayerManager().getPlayerList()) {
-            if (manager.getTeams().getTeam(recipient.getUuid()) == senderTeam) {
-                recipient.sendMessage(formatted, false);
-            }
+        if (manager.isPlayerMuted(sender)) {
+            source.sendError(new TranslatableText("top-manhunt.chat.muted"));
+            return 0;
         }
-        TopManhuntMod.LOGGER.info("[Team:{}] <{}> {}", senderTeam.getKey(), sender.getGameProfile().getName(), message);
+        manager.sendTeamChat(sender, message);
         return 1;
     }
 
@@ -1179,6 +1179,10 @@ public final class ManhuntCommands {
             return 0;
         }
         ServerPlayerEntity sender = source.getPlayer();
+        if (manager.isPlayerMuted(sender)) {
+            source.sendError(new TranslatableText("top-manhunt.chat.muted"));
+            return 0;
+        }
         Text formatted = new TranslatableText("top-manhunt.chat.global_format", sender.getDisplayName(), message);
         source.getMinecraftServer().getPlayerManager().broadcastChatMessage(formatted, MessageType.CHAT, sender.getUuid());
         return 1;

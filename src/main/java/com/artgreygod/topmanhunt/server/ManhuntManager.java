@@ -5,8 +5,10 @@ import com.artgreygod.topmanhunt.config.ManhuntSettings;
 import com.artgreygod.topmanhunt.config.PresetManager;
 import com.artgreygod.topmanhunt.config.ServerConfig;
 import com.artgreygod.topmanhunt.config.SettingEnums;
+import com.artgreygod.topmanhunt.core.ChatPolicy;
 import com.artgreygod.topmanhunt.core.CompassTrackerData;
 import com.artgreygod.topmanhunt.core.DeathRecord;
+import com.artgreygod.topmanhunt.core.DisconnectPenaltyTracker;
 import com.artgreygod.topmanhunt.core.HostPermission;
 import com.artgreygod.topmanhunt.core.ManhuntTeam;
 import com.artgreygod.topmanhunt.core.MatchRuntimeData;
@@ -32,11 +34,13 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.LiteralText;
+import net.minecraft.text.Text;
 import net.minecraft.text.TranslatableText;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.registry.RegistryKey;
 import net.minecraft.world.GameMode;
+import net.minecraft.world.GameRules;
 import net.minecraft.world.Heightmap;
 import net.minecraft.world.World;
 
@@ -47,6 +51,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
@@ -131,6 +136,7 @@ public class ManhuntManager {
     private final Map<UUID, DeathLocation> lastDeathLocations = new HashMap<UUID, DeathLocation>();
     private final Random random = new Random();
     private BlockPos matchSpawnPos;
+    private String lastResumeActor = "";
     private long serverTick = 0L;
 
     private ManhuntManager(MinecraftServer server, ServerConfig serverConfig, PresetManager presetManager, ManhuntWorldData worldData) {
@@ -156,6 +162,9 @@ public class ManhuntManager {
         INSTANCES.put(server, manager);
         ScoreboardTeamSync.ensureTeamsAndRules(server, worldData.getSettings());
         ScoreboardTeamSync.syncAllOnlinePlayers(server, worldData.getTeams(), worldData.getSettings());
+        if (manager.getStateMachine().getState() == MatchState.PAUSED) {
+            manager.freezeDaylightCycle();
+        }
     }
 
     public static void onServerStopped(MinecraftServer server) {
@@ -206,6 +215,10 @@ public class ManhuntManager {
         return worldData.getCompassData();
     }
 
+    public DisconnectPenaltyTracker getDisconnectTracker() {
+        return worldData.getDisconnectTracker();
+    }
+
     public HandshakeManager getHandshakeManager() {
         return handshakeManager;
     }
@@ -250,6 +263,7 @@ public class ManhuntManager {
         }
 
         if (curState == MatchState.HEAD_START) {
+            getRuntimeData().tickActiveTimers();
             if (serverTick % 20L == 0L) {
                 refreshHeadStartEffects();
                 if (getRuntimeData().isTimeLimitReached(sm.getElapsedMatchTicks(), getSettings())) {
@@ -258,19 +272,61 @@ public class ManhuntManager {
                 }
             }
         } else if (event == MatchStateMachine.TickEvent.HEAD_START_FINISHED) {
+            getRuntimeData().tickActiveTimers();
             onHuntersReleased();
         } else if (curState == MatchState.RUNNING) {
+            getRuntimeData().tickActiveTimers();
             if (serverTick % 20L == 0L && getRuntimeData().isTimeLimitReached(sm.getElapsedMatchTicks(), getSettings())) {
                 finishMatch(WinOutcome.HUNTERS_WIN, WinReason.TIME_LIMIT_EXPIRED);
                 return;
             }
+        } else if (curState == MatchState.PAUSED && sm.getResumeCountdownTicks() > 0) {
+            int resumeTicks = sm.getResumeCountdownTicks();
+            if (resumeTicks % 20 == 0) {
+                int secondsLeft = resumeTicks / 20;
+                AnnouncementHelper.broadcastTitle(server,
+                        new LiteralText(Integer.toString(secondsLeft)).formatted(Formatting.GREEN, Formatting.BOLD),
+                        new TranslatableText("top-manhunt.announce.resuming_subtitle").formatted(Formatting.YELLOW),
+                        0, 25, 5);
+                AnnouncementHelper.broadcastSound(server, SoundEvents.BLOCK_NOTE_BLOCK_HAT, 0.8f, 1.2f);
+            }
         }
 
         if (event == MatchStateMachine.TickEvent.RESUME_COMPLETED) {
-            onResumeCompleted(curState);
+            onResumeCompleted(curState, lastResumeActor);
         }
 
-        if (prevState != curState || (curState.isActiveMatch() && serverTick % 20L == 0L)) {
+        if (getStateMachine().getState().isActiveMatch()) {
+            List<DisconnectPenaltyTracker.PenaltyEvent> penaltyEvents = getDisconnectTracker().tick(
+                    getSettings(),
+                    getRuntimeData(),
+                    getTeams(),
+                    sm.getElapsedMatchTicks()
+            );
+            if (!penaltyEvents.isEmpty()) {
+                for (DisconnectPenaltyTracker.PenaltyEvent penaltyEvent : penaltyEvents) {
+                    MatchRuntimeData.DeathOutcome outcome = penaltyEvent.getDeathOutcome();
+                    if (outcome.isNewlyEliminated()) {
+                        AnnouncementHelper.broadcastChat(server,
+                                new TranslatableText("top-manhunt.announce.disconnect_penalty_eliminated", penaltyEvent.getRunnerName())
+                                        .formatted(Formatting.RED));
+                        AnnouncementHelper.announceElimination(server, penaltyEvent.getRunnerName());
+                        if (outcome.isAllRunnersEliminated()) {
+                            finishMatch(WinOutcome.HUNTERS_WIN, WinReason.ALL_RUNNERS_ELIMINATED);
+                            return;
+                        }
+                    } else {
+                        AnnouncementHelper.broadcastChat(server,
+                                new TranslatableText("top-manhunt.announce.disconnect_penalty_life", penaltyEvent.getRunnerName())
+                                        .formatted(Formatting.YELLOW));
+                        AnnouncementHelper.announceLifeLoss(server, this, penaltyEvent.getRunnerName(), outcome.getRemainingLives());
+                    }
+                }
+                saveWorldData();
+            }
+        }
+
+        if (prevState != getStateMachine().getState() || (getStateMachine().getState().isActiveMatch() && serverTick % 20L == 0L)) {
             saveWorldData();
         }
 
@@ -310,7 +366,8 @@ public class ManhuntManager {
         AnnouncementHelper.broadcastSound(server, SoundEvents.ENTITY_ENDER_DRAGON_GROWL, 0.8f, 1.0f);
     }
 
-    private void onResumeCompleted(MatchState resumedState) {
+    private void onResumeCompleted(MatchState resumedState, String actorName) {
+        restoreDaylightCycle();
         freezePositions.clear();
         if (resumedState == MatchState.COUNTDOWN || resumedState == MatchState.HEAD_START) {
             for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
@@ -326,6 +383,30 @@ public class ManhuntManager {
             if (resumedState == MatchState.HEAD_START) {
                 refreshHeadStartEffects();
             }
+        }
+        String by = (actorName == null || actorName.trim().isEmpty()) ? "Host" : actorName;
+        AnnouncementHelper.broadcastTitle(server,
+                new TranslatableText("top-manhunt.announce.resumed.title").formatted(Formatting.GREEN, Formatting.BOLD),
+                new TranslatableText("top-manhunt.announce.resumed.subtitle", by).formatted(Formatting.GRAY),
+                5, 30, 10);
+        AnnouncementHelper.broadcastChat(server,
+                new TranslatableText("top-manhunt.announce.resumed.chat", by).formatted(Formatting.GREEN));
+        AnnouncementHelper.broadcastSound(server, SoundEvents.ENTITY_PLAYER_LEVELUP, 0.8f, 1.1f);
+    }
+
+    public void freezeDaylightCycle() {
+        GameRules.BooleanRule rule = server.getGameRules().get(GameRules.DO_DAYLIGHT_CYCLE);
+        if (getRuntimeData().getSavedDoDaylightCycle() == null) {
+            getRuntimeData().setSavedDoDaylightCycle(Boolean.valueOf(rule.get()));
+        }
+        rule.set(false, server);
+    }
+
+    public void restoreDaylightCycle() {
+        Boolean saved = getRuntimeData().getSavedDoDaylightCycle();
+        if (saved != null) {
+            server.getGameRules().get(GameRules.DO_DAYLIGHT_CYCLE).set(saved.booleanValue(), server);
+            getRuntimeData().setSavedDoDaylightCycle(null);
         }
     }
 
@@ -431,6 +512,9 @@ public class ManhuntManager {
             }
         }
         compassManager.onPlayerRespawn(server, this, player);
+        AnnouncementHelper.broadcastChat(server,
+                new TranslatableText("top-manhunt.announce.late_hunter", player.getGameProfile().getName())
+                        .formatted(Formatting.RED));
     }
 
     private void applyPostHandshakeState(ServerPlayerEntity player) {
@@ -444,6 +528,12 @@ public class ManhuntManager {
             return;
         }
         ManhuntTeam team = getTeams().getTeam(uuid);
+        if (team == ManhuntTeam.RUNNER && getDisconnectTracker().onRunnerReconnect(uuid)) {
+            AnnouncementHelper.broadcastChat(server,
+                    new TranslatableText("top-manhunt.announce.runner_reconnected", player.getGameProfile().getName())
+                            .formatted(Formatting.GREEN));
+            saveWorldData();
+        }
         if (team == ManhuntTeam.SPECTATOR || (team == ManhuntTeam.RUNNER && getRuntimeData().isEliminated(uuid))) {
             player.setGameMode(GameMode.SPECTATOR);
         } else if (player.isSpectator()) {
@@ -472,12 +562,29 @@ public class ManhuntManager {
 
     public void onPlayerDisconnect(ServerPlayerEntity player) {
         UUID uuid = player.getUuid();
+        MatchState state = getStateMachine().getState();
+        ManhuntTeam team = getTeams().getTeam(uuid);
+        boolean wasVerifiedOrInMatch = !handshakeManager.isPending(uuid);
+
         pendingResetConfirmations.remove(uuid);
         freezePositions.remove(uuid);
         getCompassData().markOffline(uuid);
         handshakeManager.onPlayerDisconnect(uuid);
         spectatorManager.onPlayerDisconnect(uuid);
         compassManager.onPlayerDisconnect(uuid);
+
+        if (wasVerifiedOrInMatch && state.isActiveMatch() && team == ManhuntTeam.RUNNER
+                && !getRuntimeData().isEliminated(uuid)) {
+            String name = player.getGameProfile().getName();
+            getDisconnectTracker().onRunnerDisconnect(uuid, name);
+            AnnouncementHelper.broadcastChat(server,
+                    new TranslatableText("top-manhunt.announce.runner_disconnected", name).formatted(Formatting.YELLOW));
+            if (getSettings().pauseAutoPauseOnRunnerDisconnect && state != MatchState.PAUSED) {
+                pauseMatch("Runner disconnected: " + name);
+            } else {
+                saveWorldData();
+            }
+        }
     }
 
     public boolean shouldFreezePlayer(ServerPlayerEntity player) {
@@ -551,14 +658,14 @@ public class ManhuntManager {
                 && getSettings().startHeadStartHuntersInvulnerable) {
             return true;
         }
-        return getRuntimeData().isInvulnerable(uuid, serverTick);
+        return getRuntimeData().isInvulnerable(uuid);
     }
 
     public void onPlayerAttackEntity(ServerPlayerEntity attacker) {
         if (attacker == null) {
             return;
         }
-        if (getRuntimeData().isInvulnerable(attacker.getUuid(), serverTick)) {
+        if (getRuntimeData().isInvulnerable(attacker.getUuid())) {
             getRuntimeData().clearInvulnerability(attacker.getUuid());
             AnnouncementHelper.sendActionBar(attacker,
                     new TranslatableText("top-manhunt.announce.respawn_invuln_ended").formatted(Formatting.GRAY));
@@ -676,7 +783,7 @@ public class ManhuntManager {
                         || (targetRule == SettingEnums.InvulnerabilityTarget.RUNNERS && team == ManhuntTeam.RUNNER)
         );
         if (applies) {
-            getRuntimeData().grantInvulnerability(uuid, serverTick, invulnSeconds);
+            getRuntimeData().grantInvulnerability(uuid, invulnSeconds);
             AnnouncementHelper.sendActionBar(newPlayer,
                     new TranslatableText("top-manhunt.announce.respawn_invuln", Integer.valueOf(invulnSeconds))
                             .formatted(Formatting.AQUA));
@@ -720,6 +827,8 @@ public class ManhuntManager {
         }
         getStateMachine().end();
         getRuntimeData().recordWin(outcome, reason);
+        restoreDaylightCycle();
+        getDisconnectTracker().clearForReset();
         freezePositions.clear();
         clearHunterBlindness();
         spectatorManager.detachAll(server);
@@ -873,6 +982,8 @@ public class ManhuntManager {
         getTeams().clearRequests();
         getRuntimeData().initializeForStart(getTeams(), settings);
         getCompassData().clearForReset();
+        getDisconnectTracker().clearForReset();
+        restoreDaylightCycle();
         compassManager.clearTransientState();
         compassManager.removeAllTrackers(server);
         freezePositions.clear();
@@ -994,6 +1105,7 @@ public class ManhuntManager {
         if (paused) {
             for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
                 if (!handshakeManager.isPending(player.getUuid())) {
+                    player.closeHandledScreen();
                     freezePositions.put(player.getUuid(), new LockedPos(
                             player.getServerWorld().getRegistryKey(),
                             player.getX(),
@@ -1002,32 +1114,90 @@ public class ManhuntManager {
                     ));
                 }
             }
+            freezeDaylightCycle();
+            String displayReason = (reason == null || reason.trim().isEmpty()) ? "Paused" : reason;
+            AnnouncementHelper.broadcastTitle(server,
+                    new TranslatableText("top-manhunt.announce.paused.title").formatted(Formatting.YELLOW, Formatting.BOLD),
+                    new LiteralText(displayReason).formatted(Formatting.GRAY),
+                    5, 60, 10);
+            AnnouncementHelper.broadcastChat(server,
+                    new TranslatableText("top-manhunt.announce.paused.chat", displayReason).formatted(Formatting.YELLOW));
+            AnnouncementHelper.broadcastSound(server, SoundEvents.BLOCK_NOTE_BLOCK_PLING, 0.8f, 0.7f);
             saveWorldData();
         }
         return paused;
     }
 
     public boolean resumeMatch() {
+        return resumeMatch("Host");
+    }
+
+    public boolean resumeMatch(String actorName) {
+        lastResumeActor = (actorName == null || actorName.trim().isEmpty()) ? "Host" : actorName;
         boolean resumed = getStateMachine().startResume(getSettings().pauseResumeCountdownSeconds);
         if (resumed) {
             if (getStateMachine().getState() != MatchState.PAUSED) {
-                freezePositions.clear();
-                if (getStateMachine().getState() == MatchState.COUNTDOWN || getStateMachine().getState() == MatchState.HEAD_START) {
-                    for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
-                        if (shouldFreezeNonHandshakePlayer(player)) {
-                            freezePositions.put(player.getUuid(), new LockedPos(
-                                    player.getServerWorld().getRegistryKey(),
-                                    player.getX(),
-                                    player.getY(),
-                                    player.getZ()
-                            ));
-                        }
-                    }
-                }
+                onResumeCompleted(getStateMachine().getState(), lastResumeActor);
+            } else {
+                AnnouncementHelper.broadcastChat(server,
+                        new TranslatableText("top-manhunt.announce.resuming_started",
+                                lastResumeActor, Integer.valueOf(getSettings().pauseResumeCountdownSeconds))
+                                .formatted(Formatting.GREEN));
             }
             saveWorldData();
         }
         return resumed;
+    }
+
+    public boolean isPlayerMuted(ServerPlayerEntity player) {
+        if (player == null) {
+            return false;
+        }
+        UUID uuid = player.getUuid();
+        return ChatPolicy.isMuted(
+                getTeams().getTeam(uuid),
+                getStateMachine().getState(),
+                getRuntimeData().isEliminated(uuid)
+        );
+    }
+
+    public void sendTeamChat(ServerPlayerEntity sender, String message) {
+        if (sender == null || message == null) {
+            return;
+        }
+        ManhuntTeam senderTeam = getTeams().getTeam(sender.getUuid());
+        Formatting teamColor = senderTeam == ManhuntTeam.RUNNER ? Formatting.GREEN
+                : (senderTeam == ManhuntTeam.HUNTER ? Formatting.RED : Formatting.GRAY);
+        Text formatted = new TranslatableText("top-manhunt.chat.team_format",
+                senderTeam.getKey().toUpperCase(Locale.ROOT),
+                sender.getDisplayName(),
+                message).formatted(teamColor);
+
+        for (ServerPlayerEntity recipient : server.getPlayerManager().getPlayerList()) {
+            if (getTeams().getTeam(recipient.getUuid()) == senderTeam) {
+                recipient.sendMessage(formatted, false);
+            }
+        }
+        TopManhuntMod.LOGGER.info("[Team:{}] <{}> {}", senderTeam.getKey(), sender.getGameProfile().getName(), message);
+    }
+
+    public boolean handleIncomingGameMessage(ServerPlayerEntity player, String rawMessage) {
+        if (player == null || rawMessage == null) {
+            return false;
+        }
+        boolean isCommand = rawMessage.startsWith("/");
+        if (isPlayerMuted(player)) {
+            if (!isCommand || ChatPolicy.isBlockedChatCommand(rawMessage)) {
+                player.sendMessage(new TranslatableText("top-manhunt.chat.muted").formatted(Formatting.RED), false);
+                return true;
+            }
+            return false;
+        }
+        if (!isCommand && ChatPolicy.shouldRouteDefaultChatToTeam(getSettings().chatDefaultChannel, getStateMachine().getState())) {
+            sendTeamChat(player, rawMessage);
+            return true;
+        }
+        return false;
     }
 
     public boolean endMatch() {
@@ -1039,9 +1209,11 @@ public class ManhuntManager {
     }
 
     public void resetMatch() {
+        restoreDaylightCycle();
         getStateMachine().reset();
         getRuntimeData().clearForReset();
         getCompassData().clearForReset();
+        getDisconnectTracker().clearForReset();
         compassManager.clearTransientState();
         compassManager.removeAllTrackers(server);
         freezePositions.clear();

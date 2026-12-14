@@ -77,13 +77,19 @@ class MatchRuntimeDataTest {
         assertTrue(runtime.isTimeLimitReached(90L * 60L * 20L, settings));
 
         UUID player = UUID.randomUUID();
-        runtime.grantInvulnerability(player, 100L, 10);
-        assertTrue(runtime.isInvulnerable(player, 299L));
-        assertFalse(runtime.isInvulnerable(player, 300L));
+        runtime.grantInvulnerability(player, 10);
+        for (int i = 0; i < 199; i++) {
+            runtime.tickActiveTimers();
+            assertTrue(runtime.isInvulnerable(player));
+        }
+        runtime.tickActiveTimers();
+        assertFalse(runtime.isInvulnerable(player));
 
-        runtime.grantInvulnerability(player, 500L, 10);
+        runtime.grantInvulnerability(player, 10);
         runtime.clearInvulnerability(player);
-        assertFalse(runtime.isInvulnerable(player, 505L));
+        assertFalse(runtime.isInvulnerable(player));
+
+        runtime.setSavedDoDaylightCycle(Boolean.TRUE);
 
         runtime.setSpectatorModeOverride(player, SettingEnums.SpectatorMode.FREE);
         assertEquals(SettingEnums.SpectatorMode.LOCKED, runtime.getSpectatorMode(player, settings));
@@ -97,9 +103,11 @@ class MatchRuntimeDataTest {
         assertEquals("Steve", reloaded.getDragonKiller());
         assertEquals(WinOutcome.RUNNERS_WIN, reloaded.getWinOutcome());
         assertEquals(WinReason.DRAGON_KILLED, reloaded.getWinReason());
+        assertEquals(Boolean.TRUE, reloaded.getSavedDoDaylightCycle());
         assertEquals(SettingEnums.SpectatorMode.FREE, reloaded.getSpectatorMode(player, settings));
 
         reloaded.clearForReset();
+        assertNull(reloaded.getSavedDoDaylightCycle());
         assertNull(reloaded.getWinOutcome());
         assertEquals(WinReason.NONE, reloaded.getWinReason());
         assertEquals("", reloaded.getDragonKiller());

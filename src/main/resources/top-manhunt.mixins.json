@@ -8,6 +8,7 @@
     "EnderDragonEntityMixin",
     "EnderDragonFightMixin",
     "HungerManagerAccessor",
+    "HungerManagerMixin",
     "LivingEntityMixin",
     "PlayerEntityMixin",
     "PlayerManagerMixin",

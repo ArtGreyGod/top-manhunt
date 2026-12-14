@@ -1,6 +1,8 @@
 package com.artgreygod.topmanhunt.mixin;
 
 import com.artgreygod.topmanhunt.server.ManhuntManager;
+import net.minecraft.SharedConstants;
+import net.minecraft.network.packet.c2s.play.ChatMessageC2SPacket;
 import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInputC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
@@ -9,6 +11,7 @@ import net.minecraft.network.packet.c2s.play.SpectatorTeleportC2SPacket;
 import net.minecraft.server.network.ServerPlayNetworkHandler;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
+import org.apache.commons.lang3.StringUtils;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -95,6 +98,31 @@ public abstract class ServerPlayNetworkHandlerMixin {
         ManhuntManager manager = ManhuntManager.get(this.player.server);
         if (manager != null && manager.getSpectatorManager().isLockedSpectator(manager, this.player)) {
             manager.getSpectatorManager().resyncCameraPacket(this.player);
+        }
+    }
+
+    @Inject(
+            method = "onGameMessage",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/server/network/ServerPlayerEntity;updateLastActionTime()V",
+                    shift = At.Shift.AFTER
+            ),
+            cancellable = true
+    )
+    private void topmanhunt$onGameMessage(ChatMessageC2SPacket packet, CallbackInfo ci) {
+        if (this.player == null || packet == null) {
+            return;
+        }
+        String normalized = StringUtils.normalizeSpace(packet.getChatMessage());
+        for (int i = 0; i < normalized.length(); i++) {
+            if (!SharedConstants.isValidChar(normalized.charAt(i))) {
+                return;
+            }
+        }
+        ManhuntManager manager = ManhuntManager.get(this.player.server);
+        if (manager != null && manager.handleIncomingGameMessage(this.player, normalized)) {
+            ci.cancel();
         }
     }
 }

@@ -3,6 +3,7 @@ package com.artgreygod.topmanhunt.server;
 import com.artgreygod.topmanhunt.TopManhuntMod;
 import com.artgreygod.topmanhunt.config.ManhuntSettings;
 import com.artgreygod.topmanhunt.core.CompassTrackerData;
+import com.artgreygod.topmanhunt.core.DisconnectPenaltyTracker;
 import com.artgreygod.topmanhunt.core.MatchRuntimeData;
 import com.artgreygod.topmanhunt.core.MatchStateMachine;
 import com.artgreygod.topmanhunt.core.PermissionManager;
@@ -23,6 +24,7 @@ public class ManhuntWorldData extends PersistentState {
     private MatchStateMachine stateMachine = new MatchStateMachine();
     private MatchRuntimeData runtimeData = new MatchRuntimeData();
     private CompassTrackerData compassData = new CompassTrackerData();
+    private DisconnectPenaltyTracker disconnectTracker = new DisconnectPenaltyTracker();
 
     public ManhuntWorldData() {
         super(STATE_ID);
@@ -67,6 +69,10 @@ public class ManhuntWorldData extends PersistentState {
         return compassData;
     }
 
+    public DisconnectPenaltyTracker getDisconnectTracker() {
+        return disconnectTracker;
+    }
+
     @Override
     public void fromTag(CompoundTag tag) {
         if (tag == null) {
@@ -95,6 +101,9 @@ public class ManhuntWorldData extends PersistentState {
         if (tag.contains("compassData")) {
             compassData = CompassTrackerData.fromJson(tag.getString("compassData"));
         }
+        if (tag.contains("disconnectTracker")) {
+            disconnectTracker = DisconnectPenaltyTracker.fromJson(tag.getString("disconnectTracker"));
+        }
         if (stateMachine.onWorldReload()) {
             markDirty();
         }
@@ -109,6 +118,7 @@ public class ManhuntWorldData extends PersistentState {
         tag.putString("matchState", stateMachine.toJson());
         tag.putString("runtimeData", runtimeData.toJson());
         tag.putString("compassData", compassData.toJson());
+        tag.putString("disconnectTracker", disconnectTracker.toJson());
         return tag;
     }
 }

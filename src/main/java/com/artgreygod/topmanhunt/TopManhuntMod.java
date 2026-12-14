@@ -2,6 +2,7 @@ package com.artgreygod.topmanhunt;
 
 import com.artgreygod.topmanhunt.command.ManhuntCommands;
 import com.artgreygod.topmanhunt.config.SettingsRegistry;
+import com.artgreygod.topmanhunt.core.ChatPolicy;
 import com.artgreygod.topmanhunt.core.CompassTrackerData;
 import com.artgreygod.topmanhunt.core.ManhuntTeam;
 import com.artgreygod.topmanhunt.core.MatchRuntimeData;
@@ -300,8 +301,15 @@ public class TopManhuntMod implements ModInitializer {
             if (!manager.pauseMatch("Smoke test pause") || manager.getStateMachine().getState() != MatchState.PAUSED) {
                 throw new IllegalStateException("Failed to pause match during smoke test");
             }
+            if (server.getGameRules().getBoolean(net.minecraft.world.GameRules.DO_DAYLIGHT_CYCLE)) {
+                throw new IllegalStateException("doDaylightCycle must be false while paused");
+            }
             if (!manager.resumeMatch()) {
                 throw new IllegalStateException("Failed to resume match during smoke test");
+            }
+            if (!ChatPolicy.isMuted(ManhuntTeam.RUNNER, MatchState.RUNNING, true)
+                    || !ChatPolicy.isBlockedChatCommand("/msg Dream hi")) {
+                throw new IllegalStateException("ChatPolicy self-check failed");
             }
 
             // M2 smoke: runner loses both lives -> elimination -> HUNTERS_WIN

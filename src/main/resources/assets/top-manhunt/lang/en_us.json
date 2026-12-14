@@ -40,6 +40,8 @@
   "top-manhunt.command.status.header": "[TOP Manhunt v%s] State: %s | Elapsed: %ss | Your Role: %s",
   "top-manhunt.command.status.teams": "Teams: %s runner(s), %s hunter(s), %s online spectator(s)",
   "top-manhunt.command.status.world": "Center: %s | Border: %s (size %s)",
+  "top-manhunt.command.status.paused": "Paused: %s",
+  "top-manhunt.command.status.offline_runners": "Disconnected runner(s): %s",
   "top-manhunt.command.start.success": "Match started (state: %s).",
   "top-manhunt.command.pause.success": "Match paused by %s.",
   "top-manhunt.command.resume.success": "Match resume triggered by %s.",
@@ -98,6 +100,18 @@
   "top-manhunt.announce.eliminated.subtitle": "%s is out of lives!",
   "top-manhunt.announce.respawn_invuln": "Spawn protection: %ss",
   "top-manhunt.announce.respawn_invuln_ended": "Spawn protection ended.",
+  "top-manhunt.announce.paused.title": "PAUSED",
+  "top-manhunt.announce.paused.chat": "Match paused: %s",
+  "top-manhunt.announce.resuming_started": "%s started resume countdown (%ss)...",
+  "top-manhunt.announce.resuming_subtitle": "Resuming...",
+  "top-manhunt.announce.resumed.title": "RESUMED!",
+  "top-manhunt.announce.resumed.subtitle": "By %s",
+  "top-manhunt.announce.resumed.chat": "Match resumed by %s!",
+  "top-manhunt.announce.runner_disconnected": "Runner %s disconnected!",
+  "top-manhunt.announce.runner_reconnected": "Runner %s reconnected!",
+  "top-manhunt.announce.disconnect_penalty_life": "%s lost a life due to disconnect penalty.",
+  "top-manhunt.announce.disconnect_penalty_eliminated": "%s lost their final life due to disconnect penalty!",
+  "top-manhunt.announce.late_hunter": "%s joined the match as a Hunter!",
 
   "top-manhunt.spectate.no_living_runners": "No living runners available to spectate.",
   "top-manhunt.spectate.following": "Spectating: %s (left/right click to switch)",
@@ -136,5 +150,6 @@
   "top-manhunt.end.summary.hunter_kill_entry": " - %s: %s",
 
   "top-manhunt.chat.team_format": "[%s] <%s> %s",
-  "top-manhunt.chat.global_format": "[Global] <%s> %s"
+  "top-manhunt.chat.global_format": "[Global] <%s> %s",
+  "top-manhunt.chat.muted": "Spectators and eliminated runners cannot chat during an active match."
 }
