@@ -14,6 +14,7 @@ import com.artgreygod.topmanhunt.core.PermissionManager;
 import com.artgreygod.topmanhunt.core.TeamManager;
 import com.artgreygod.topmanhunt.net.ManhuntPackets;
 import com.artgreygod.topmanhunt.server.ManhuntManager;
+import com.artgreygod.topmanhunt.server.SyncPacketBuilder;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -483,8 +484,12 @@ public final class ManhuntCommands {
     }
 
     private static int executeGui(ServerCommandSource source) throws CommandSyntaxException {
+        ManhuntManager manager = requireManager(source);
+        if (manager == null) {
+            return 0;
+        }
         ServerPlayerEntity player = source.getPlayer();
-        ManhuntPackets.sendOpenGui(player);
+        ManhuntPackets.sendGuiSync(player, SyncPacketBuilder.buildGuiSync(source.getMinecraftServer(), manager, player, "", false), true);
         return 1;
     }
 

@@ -2,7 +2,10 @@
   "top-manhunt.name": "TOP Manhunt",
   "key.categories.top-manhunt": "TOP Manhunt",
   "key.top-manhunt.open_gui": "Open Manhunt Settings",
-  "top-manhunt.gui.not_ready": "Settings GUI will be added in Milestone M6. Use /manhunt commands for now.",
+  "key.top-manhunt.toggle_spectate": "Toggle Spectator Camera Mode",
+  "top-manhunt.gui.title": "TOP Manhunt",
+  "top-manhunt.client_options.title": "TOP Manhunt - HUD Layout Options",
+  "top-manhunt.gui.not_ready": "Settings GUI synced.",
 
   "top-manhunt.role.main_host": "Main Host",
   "top-manhunt.role.co_host": "Co-Host",

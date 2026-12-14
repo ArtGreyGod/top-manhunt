@@ -1,18 +1,23 @@
 package com.artgreygod.topmanhunt;
 
 import com.artgreygod.topmanhunt.command.ManhuntCommands;
+import com.artgreygod.topmanhunt.config.ClientConfig;
 import com.artgreygod.topmanhunt.config.SettingsRegistry;
 import com.artgreygod.topmanhunt.core.ChatPolicy;
 import com.artgreygod.topmanhunt.core.CompassTrackerData;
+import com.artgreygod.topmanhunt.core.HudMath;
 import com.artgreygod.topmanhunt.core.ManhuntTeam;
 import com.artgreygod.topmanhunt.core.MatchRuntimeData;
 import com.artgreygod.topmanhunt.core.MatchState;
 import com.artgreygod.topmanhunt.core.WinOutcome;
 import com.artgreygod.topmanhunt.core.WinReason;
+import com.artgreygod.topmanhunt.net.GuiSyncData;
+import com.artgreygod.topmanhunt.net.HudSyncData;
 import com.artgreygod.topmanhunt.net.ManhuntPackets;
 import com.artgreygod.topmanhunt.server.CompassManager;
 import com.artgreygod.topmanhunt.server.ManhuntManager;
 import com.artgreygod.topmanhunt.server.ScoreboardTeamSync;
+import com.artgreygod.topmanhunt.server.SyncPacketBuilder;
 import com.artgreygod.topmanhunt.server.WorldBorderManager;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -499,6 +504,39 @@ public class TopManhuntMod implements ModInitializer {
             SettingsRegistry.set(manager.getSettings(), "border.allowStartWithoutStronghold", "false");
             SettingsRegistry.set(manager.getSettings(), "start.countdownSeconds", "10");
             SettingsRegistry.set(manager.getSettings(), "start.headStartSeconds", "30");
+
+            // M6 smoke: verify sync DTOs, ClientConfig, HudMath, and ARCH-4 redaction load cleanly on dedicated server
+            ClientConfig smokeClientCfg = ClientConfig.fromJson(new ClientConfig().toJson());
+            if (smokeClientCfg.hudCorner != ClientConfig.HudCorner.TOP_RIGHT || smokeClientCfg.hudScale != 1.0f) {
+                throw new IllegalStateException("ClientConfig round-trip mismatch");
+            }
+            if (!"Nether".equals(HudMath.formatDimensionLabel("minecraft:the_nether"))) {
+                throw new IllegalStateException("HudMath label mismatch");
+            }
+            manager.getSettings().hudHideRunnerLivesFromHunters = true;
+            HudSyncData redacted = SyncPacketBuilder.buildHudSyncForTest(
+                    manager.getSettings(),
+                    manager.getTeams(),
+                    manager.getStateMachine(),
+                    manager.getRuntimeData(),
+                    manager.getDisconnectTracker(),
+                    java.util.Collections.<UUID>emptySet(),
+                    hunterId,
+                    ManhuntTeam.HUNTER,
+                    null,
+                    false,
+                    0.0,
+                    0.0,
+                    null
+            );
+            if (!HudSyncData.fromJson(redacted.toJson()).runners.isEmpty()
+                    && HudSyncData.fromJson(redacted.toJson()).runners.get(0).lives != -1) {
+                throw new IllegalStateException("M6 dedicated-server ARCH-4 redaction check failed");
+            }
+            if (!GuiSyncData.fromJson(new GuiSyncData().toJson()).matchState.equals("LOBBY")) {
+                throw new IllegalStateException("GuiSyncData round-trip mismatch");
+            }
+            manager.getSettings().hudHideRunnerLivesFromHunters = false;
 
             manager.getTeams().setTeam(runnerId, "SmokeRunner", ManhuntTeam.SPECTATOR);
             manager.getTeams().setTeam(hunterId, "SmokeHunter", ManhuntTeam.SPECTATOR);

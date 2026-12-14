@@ -20,6 +20,7 @@ import com.artgreygod.topmanhunt.core.TeamManager;
 import com.artgreygod.topmanhunt.core.WinOutcome;
 import com.artgreygod.topmanhunt.core.WinReason;
 import com.artgreygod.topmanhunt.mixin.HungerManagerAccessor;
+import com.artgreygod.topmanhunt.net.ManhuntPackets;
 import com.mojang.authlib.GameProfile;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.entity.Entity;
@@ -373,6 +374,24 @@ public class ManhuntManager {
         worldBorderManager.tickSoftBorder(server, this);
         spectatorManager.tick(server, this);
         compassManager.tick(server, this);
+        if (prevState != getStateMachine().getState() || serverTick % 10L == 0L) {
+            syncHudToAll();
+        }
+    }
+
+    public void syncHudToPlayer(ServerPlayerEntity player) {
+        if (player == null || handshakeManager.isPending(player.getUuid())) {
+            return;
+        }
+        ManhuntPackets.sendHudSync(player, SyncPacketBuilder.buildHudSync(server, this, player));
+    }
+
+    public void syncHudToAll() {
+        for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
+            if (!handshakeManager.isPending(player.getUuid())) {
+                syncHudToPlayer(player);
+            }
+        }
     }
 
     private void onCountdownFinished(MatchState newState) {
@@ -528,6 +547,7 @@ public class ManhuntManager {
 
     public void onHandshakeVerified(ServerPlayerEntity player) {
         applyPostHandshakeState(player);
+        syncHudToPlayer(player);
     }
 
     public void onLateHunterAdded(ServerPlayerEntity player) {
@@ -887,6 +907,7 @@ public class ManhuntManager {
         }
         AnnouncementHelper.broadcastEndSummary(server, this);
         saveWorldData();
+        syncHudToAll();
     }
 
     public PermissionManager.ActorContext buildActorContext(ServerCommandSource source) {
@@ -1109,6 +1130,7 @@ public class ManhuntManager {
         }
 
         saveWorldData();
+        syncHudToAll();
         return StartMatchResult.ok();
     }
 
@@ -1169,6 +1191,7 @@ public class ManhuntManager {
                     new TranslatableText("top-manhunt.announce.paused.chat", displayReason).formatted(Formatting.YELLOW));
             AnnouncementHelper.broadcastSound(server, SoundEvents.BLOCK_NOTE_BLOCK_PLING, 0.8f, 0.7f);
             saveWorldData();
+            syncHudToAll();
         }
         return paused;
     }
@@ -1190,6 +1213,7 @@ public class ManhuntManager {
                                 .formatted(Formatting.GREEN));
             }
             saveWorldData();
+            syncHudToAll();
         }
         return resumed;
     }
@@ -1291,6 +1315,7 @@ public class ManhuntManager {
 
         syncScoreboardRulesAndTeams();
         saveWorldData();
+        syncHudToAll();
     }
 
     public boolean isResetConfirmationRequired(UUID actorUuid) {
