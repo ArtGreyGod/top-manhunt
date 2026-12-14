@@ -29,22 +29,51 @@ A customizable **Minecraft 1.16.1 Fabric** Manhunt mod built around a single mod
 
 ## Hosting With Friends
 
-### Option 1: Open to LAN + e4mc Retro (Recommended)
+The recommended setup is **Open to LAN over [Tailscale](https://tailscale.com)**. Tailscale puts you and your friends on a small private network, so friends can join your LAN world as if they were in the same house. Traffic usually goes straight between computers instead of through a relay, which keeps connections stable. Tailscale is free for personal use.
 
-1. On the host machine (matching MC `1.16.1` + Fabric API + `top-manhunt`), also install **e4mc Retro** (`e4mc Retro Fabric` for `1.16.x`, available on Modrinth at `https://modrinth.com/mod/e4mc-retro`).
-2. Friends only need `fabric-api` and `top-manhunt` (they do **not** need e4mc installed).
-3. Create a fresh 1.16.1 world, press `Esc` -> **Open to LAN**, and share the generated address from chat with your friends.
-4. The LAN host is automatically **Main Host**.
+> e4mc Retro used to be recommended here. In practice it disconnected players too often, so we don't recommend it any more.
+
+### Option 1: Open to LAN over Tailscale (Recommended)
+
+**Host, one-time setup**
+
+1. Install Tailscale from <https://tailscale.com/download> and sign in.
+2. Invite your friends. In the [Tailscale admin console](https://login.tailscale.com/admin/machines), open the **⋯** menu next to your computer, choose **Share…**, and send each friend the invite link. Sharing only your computer gives them access to that one machine, not the rest of your network.
+3. Copy your Tailscale IP: click the Tailscale icon in the menu bar or system tray and copy **This device** (it starts with `100.`). It stays the same between sessions.
+
+**Each friend, one-time setup**
+
+1. Install Tailscale and sign in with their own account.
+2. Open the host's invite link and accept it. The host's computer then appears in their Tailscale machine list.
+3. Install Fabric 1.16.1, Fabric API and `top-manhunt` as described in [Installation](#installation-friends--server).
+
+**Every session**
+
+1. The host opens a fresh 1.16.1 world, presses `Esc` → **Open to LAN** → **Start LAN World**.
+2. Chat shows `Local game hosted on port 12345`. The port changes every time you open to LAN, so share the new one each session.
+3. Friends go to **Multiplayer** → **Direct Connection** and enter `<host Tailscale IP>:<port>`, e.g. `100.101.102.103:12345`.
+4. The host is automatically **Main Host** and can open the control panel with `M`.
+
+**If friends can't connect**
+
+- Make sure Tailscale is running (connected) on both computers. Friends can check with `tailscale ping <host Tailscale IP>`.
+- **Windows host:** Windows Firewall may block Minecraft on the Tailscale network. When Windows asks about Java, allow it on both **Private** and **Public** networks. If you already dismissed the prompt, go to *Windows Security → Firewall & network protection → Allow an app through firewall* and tick both boxes for every `Java(TM) Platform SE binary` / `javaw.exe` entry.
+- **macOS host:** if macOS asks whether Java may accept incoming network connections, click **Allow**.
+- Double-check the port. It is different every time the world is opened to LAN.
+- Everyone needs the same `top-manhunt` version. A mismatched version is blocked at join with a message naming both versions.
 
 ### Option 2: Dedicated Fabric 1.16.1 Server
+
+Use this when you want the server running without anyone playing on the host PC, or a fixed address (`<Tailscale IP>:25565`) that never changes between sessions.
 
 1. Drop `fabric-api` and `top-manhunt` into the server's `mods/` directory and boot once.
 2. Edit `config/top-manhunt/server.json`:
    - `mainHost`: Minecraft username of the Main Host (if left blank, op level `4` acts as fallback).
    - `handshakeTimeoutSeconds`: seconds before unverified clients are disconnected (default `5`).
 3. Vanilla operators (level `>= 2`) automatically start as **Co-Hosts** with default permissions unless customized or removed by the Main Host.
+4. To let friends in, either run Tailscale on the server machine and share it as in Option 1 (friends connect to `<server Tailscale IP>:25565`), or forward TCP port `25565` on your router.
 
-> **Note on Aternos:** Aternos restricts custom `.jar` uploads to mods published on CurseForge/Modrinth; dedicated Fabric servers or Open to LAN + e4mc Retro are the supported hosting paths for friends-only builds.
+> **Note on Aternos:** Aternos only accepts mods published on CurseForge/Modrinth, so it can't run this friends-only build. Use Open to LAN over Tailscale or your own dedicated Fabric server instead.
 
 ---
 
@@ -109,7 +138,7 @@ Custom presets saved via GUI or `/manhunt preset save <name>` are shared across 
 
 ## Compatibility Notes
 
-- **Plain Fabric + e4mc Retro:** Target primary setup (`fabricloader >= 0.11.0`, `fabric-api 0.18.0+build.387-1.16.1`).
+- **Plain Fabric (Open to LAN or dedicated server):** Target primary setup (`fabricloader >= 0.11.0`, `fabric-api 0.18.0+build.387-1.16.1`).
 - **SpeedrunPack Mods (`lithium`, `starlight`, `krypton`, `voyager`):**
   - TOP Manhunt uses zero `@Overwrite` mixins.
   - All server hooks use targeted `@Inject` callbacks (`ServerPlayerEntity`, `LivingEntity`, `PlayerEntity`, `PlayerManager`, `ScreenHandler`, `HungerManager`, `EnderDragonEntity`, `EnderDragonFight`, `CompassItem`, `ServerPlayNetworkHandler`) plus a single `WorldBorder#addListener` `@Redirect` inside `MinecraftServer#createWorlds` to decouple Overworld/Nether/End borders, avoiding invasive full-method replacements (inferred low conflict risk with performance/networking mods; playtest together alongside SpeedrunPack before events).
