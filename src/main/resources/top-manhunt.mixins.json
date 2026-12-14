@@ -4,12 +4,14 @@
   "package": "com.artgreygod.topmanhunt.mixin",
   "compatibilityLevel": "JAVA_8",
   "mixins": [
+    "CompassItemMixin",
     "EnderDragonEntityMixin",
     "EnderDragonFightMixin",
     "HungerManagerAccessor",
     "LivingEntityMixin",
     "PlayerEntityMixin",
     "PlayerManagerMixin",
+    "ScreenHandlerMixin",
     "ServerPlayerEntityMixin",
     "ServerPlayNetworkHandlerMixin"
   ],

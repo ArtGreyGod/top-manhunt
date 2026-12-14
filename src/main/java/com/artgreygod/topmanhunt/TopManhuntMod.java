@@ -2,12 +2,14 @@ package com.artgreygod.topmanhunt;
 
 import com.artgreygod.topmanhunt.command.ManhuntCommands;
 import com.artgreygod.topmanhunt.config.SettingsRegistry;
+import com.artgreygod.topmanhunt.core.CompassTrackerData;
 import com.artgreygod.topmanhunt.core.ManhuntTeam;
 import com.artgreygod.topmanhunt.core.MatchRuntimeData;
 import com.artgreygod.topmanhunt.core.MatchState;
 import com.artgreygod.topmanhunt.core.WinOutcome;
 import com.artgreygod.topmanhunt.core.WinReason;
 import com.artgreygod.topmanhunt.net.ManhuntPackets;
+import com.artgreygod.topmanhunt.server.CompassManager;
 import com.artgreygod.topmanhunt.server.ManhuntManager;
 import com.artgreygod.topmanhunt.server.ScoreboardTeamSync;
 import net.fabricmc.api.ModInitializer;
@@ -17,6 +19,7 @@ import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
@@ -24,8 +27,11 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.decoration.ArmorStandEntity;
+import net.minecraft.entity.decoration.ItemFrameEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -169,11 +175,44 @@ public class TopManhuntMod implements ModInitializer {
                 if (player instanceof ServerPlayerEntity) {
                     ServerPlayerEntity sp = (ServerPlayerEntity) player;
                     ManhuntManager manager = ManhuntManager.get(sp.server);
-                    if (manager != null && manager.shouldFreezePlayer(sp)) {
-                        return TypedActionResult.fail(stack);
+                    if (manager != null) {
+                        if (manager.shouldFreezePlayer(sp)) {
+                            return TypedActionResult.fail(stack);
+                        }
+                        if (CompassManager.isTrackerCompass(stack)
+                                && manager.getCompassManager().onTrackerRightClick(sp.server, manager, sp)) {
+                            return TypedActionResult.success(stack);
+                        }
                     }
                 }
                 return TypedActionResult.pass(stack);
+            }
+        });
+
+        UseEntityCallback.EVENT.register(new UseEntityCallback() {
+            @Override
+            public ActionResult interact(PlayerEntity player, World world, Hand hand, Entity entity, EntityHitResult hitResult) {
+                if (player instanceof ServerPlayerEntity) {
+                    ServerPlayerEntity sp = (ServerPlayerEntity) player;
+                    ManhuntManager manager = ManhuntManager.get(sp.server);
+                    if (manager != null) {
+                        if (manager.getSpectatorManager().isLockedSpectator(manager, sp)) {
+                            manager.getSpectatorManager().cycleTarget(sp.server, manager, sp, 1);
+                            return ActionResult.FAIL;
+                        }
+                        if (manager.shouldFreezePlayer(sp)) {
+                            return ActionResult.FAIL;
+                        }
+                        ItemStack held = sp.getStackInHand(hand);
+                        if (CompassManager.isTrackerCompass(held)
+                                && manager.getCompassManager().isBoundProtectionActive(manager, sp)
+                                && (entity instanceof ItemFrameEntity || entity instanceof ArmorStandEntity)) {
+                            manager.getCompassManager().resyncInventoryAfterBlockedClick(sp.currentScreenHandler, sp);
+                            return ActionResult.FAIL;
+                        }
+                    }
+                }
+                return ActionResult.PASS;
             }
         });
 
@@ -303,6 +342,61 @@ public class TopManhuntMod implements ModInitializer {
             SettingsRegistry.set(manager.getSettings(), "start.countdownSeconds", "10");
             SettingsRegistry.set(manager.getSettings(), "start.headStartSeconds", "30");
             SettingsRegistry.set(manager.getSettings(), "lives.overrides", "clear");
+
+            // M3 smoke: tracker compass NBT + SAME_DIMENSION / LAST_PORTAL / SPIN
+            ItemStack tracker = CompassManager.createTrackerCompass();
+            if (!CompassManager.isTrackerCompass(tracker)) {
+                throw new IllegalStateException("Created compass missing top-manhunt:tracker tag");
+            }
+            CompassTrackerData compassData = manager.getCompassData();
+            compassData.updatePosition(runnerId, "minecraft:overworld", 120, 64, -80, true);
+            java.util.List<UUID> runnerList = java.util.Collections.singletonList(runnerId);
+            java.util.Map<UUID, String> names = java.util.Collections.singletonMap(runnerId, "SmokeRunner");
+            CompassTrackerData.TrackingResolution sameDim = compassData.resolveForHunter(
+                    hunterId, "minecraft:overworld", 0, 64, 0, runnerList, names,
+                    com.artgreygod.topmanhunt.config.SettingEnums.CrossDimensionMode.SPIN);
+            if (sameDim.getMode() != CompassTrackerData.ResolutionMode.SAME_DIMENSION
+                    || sameDim.getTargetX() != 120 || sameDim.getTargetZ() != -80) {
+                throw new IllegalStateException("Unexpected SAME_DIMENSION compass resolution");
+            }
+            CompassManager.applyResolutionToStack(tracker, "minecraft:overworld", false, sameDim);
+            CompoundTag trackerTag = tracker.getTag();
+            if (trackerTag == null || trackerTag.getBoolean("LodestoneTracked")
+                    || !"minecraft:overworld".equals(trackerTag.getString("LodestoneDimension"))
+                    || trackerTag.getCompound("LodestonePos").getInt("X") != 120) {
+                throw new IllegalStateException("Tracker NBT mismatch after SAME_DIMENSION apply");
+            }
+
+            compassData.recordPortalTransition(
+                    runnerId,
+                    "minecraft:overworld", new CompassTrackerData.BlockCoord(200, 70, 300),
+                    "minecraft:the_nether", new CompassTrackerData.BlockCoord(25, 70, 37)
+            );
+            compassData.updatePosition(runnerId, "minecraft:the_nether", 50, 64, 60, true);
+            CompassTrackerData.TrackingResolution spinRes = compassData.resolveForHunter(
+                    hunterId, "minecraft:overworld", 0, 64, 0, runnerList, names,
+                    com.artgreygod.topmanhunt.config.SettingEnums.CrossDimensionMode.SPIN);
+            if (spinRes.getMode() != CompassTrackerData.ResolutionMode.SPIN) {
+                throw new IllegalStateException("Expected SPIN cross-dimension resolution");
+            }
+            CompassManager.applyResolutionToStack(tracker, "minecraft:overworld", false, spinRes);
+            if ("minecraft:overworld".equals(tracker.getTag().getString("LodestoneDimension"))) {
+                throw new IllegalStateException("SPIN mode must point LodestoneDimension to another dimension");
+            }
+            CompassTrackerData.TrackingResolution portalRes = compassData.resolveForHunter(
+                    hunterId, "minecraft:overworld", 0, 64, 0, runnerList, names,
+                    com.artgreygod.topmanhunt.config.SettingEnums.CrossDimensionMode.LAST_PORTAL);
+            if (portalRes.getMode() != CompassTrackerData.ResolutionMode.LAST_PORTAL
+                    || portalRes.getTargetX() != 200 || portalRes.getTargetZ() != 300) {
+                throw new IllegalStateException("Expected LAST_PORTAL resolution pointing to (200, 70, 300)");
+            }
+            CompassManager.applyResolutionToStack(tracker, "minecraft:overworld", false, portalRes);
+            if (!"minecraft:overworld".equals(tracker.getTag().getString("LodestoneDimension"))
+                    || tracker.getTag().getCompound("LodestonePos").getInt("X") != 200) {
+                throw new IllegalStateException("LAST_PORTAL NBT mismatch");
+            }
+            compassData.clearForReset();
+
             manager.getTeams().setTeam(runnerId, "SmokeRunner", ManhuntTeam.SPECTATOR);
             manager.getTeams().setTeam(hunterId, "SmokeHunter", ManhuntTeam.SPECTATOR);
             ScoreboardTeamSync.removePlayerFromManhuntTeams(server, "SmokeRunner");

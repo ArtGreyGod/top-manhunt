@@ -656,6 +656,12 @@ public final class ManhuntCommands {
             return 0;
         }
         manager.syncPlayerScoreboardTeam(resolved.getUuid(), resolved.getName());
+        if (manager.getStateMachine().getState().isActiveMatch() && targetTeam == ManhuntTeam.HUNTER && resolved.isOnline()) {
+            ServerPlayerEntity online = source.getMinecraftServer().getPlayerManager().getPlayer(resolved.getUuid());
+            if (online != null && !manager.getHandshakeManager().isPending(online.getUuid())) {
+                manager.onLateHunterAdded(online);
+            }
+        }
         manager.saveWorldData();
         source.sendFeedback(new TranslatableText("top-manhunt.command.team.set.success", resolved.getName(), targetTeam.getKey()), true);
         return 1;

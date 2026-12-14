@@ -5,6 +5,7 @@ import com.artgreygod.topmanhunt.config.ManhuntSettings;
 import com.artgreygod.topmanhunt.config.PresetManager;
 import com.artgreygod.topmanhunt.config.ServerConfig;
 import com.artgreygod.topmanhunt.config.SettingEnums;
+import com.artgreygod.topmanhunt.core.CompassTrackerData;
 import com.artgreygod.topmanhunt.core.DeathRecord;
 import com.artgreygod.topmanhunt.core.HostPermission;
 import com.artgreygod.topmanhunt.core.ManhuntTeam;
@@ -124,6 +125,7 @@ public class ManhuntManager {
     private final ManhuntWorldData worldData;
     private final HandshakeManager handshakeManager = new HandshakeManager();
     private final SpectatorManager spectatorManager = new SpectatorManager();
+    private final CompassManager compassManager = new CompassManager();
     private final Map<UUID, Long> pendingResetConfirmations = new HashMap<UUID, Long>();
     private final Map<UUID, LockedPos> freezePositions = new HashMap<UUID, LockedPos>();
     private final Map<UUID, DeathLocation> lastDeathLocations = new HashMap<UUID, DeathLocation>();
@@ -200,12 +202,20 @@ public class ManhuntManager {
         return worldData.getRuntimeData();
     }
 
+    public CompassTrackerData getCompassData() {
+        return worldData.getCompassData();
+    }
+
     public HandshakeManager getHandshakeManager() {
         return handshakeManager;
     }
 
     public SpectatorManager getSpectatorManager() {
         return spectatorManager;
+    }
+
+    public CompassManager getCompassManager() {
+        return compassManager;
     }
 
     public long getServerTick() {
@@ -266,6 +276,7 @@ public class ManhuntManager {
 
         enforceFrozenPlayers();
         spectatorManager.tick(server, this);
+        compassManager.tick(server, this);
     }
 
     private void onCountdownFinished(MatchState newState) {
@@ -279,6 +290,7 @@ public class ManhuntManager {
             AnnouncementHelper.broadcastChat(server, new TranslatableText("top-manhunt.announce.head_start.started",
                     Integer.valueOf(getSettings().startHeadStartSeconds)).formatted(Formatting.YELLOW));
             refreshHeadStartEffects();
+            compassManager.giveCompassToRunnersIfEnabled(server, this);
         } else if (newState == MatchState.RUNNING) {
             onHuntersReleased();
         }
@@ -287,6 +299,8 @@ public class ManhuntManager {
     private void onHuntersReleased() {
         clearHunterBlindness();
         freezePositions.clear();
+        compassManager.giveCompassToHuntersOnRelease(server, this);
+        compassManager.giveCompassToRunnersIfEnabled(server, this);
         AnnouncementHelper.broadcastTitle(server,
                 new TranslatableText("top-manhunt.announce.hunters_released.title").formatted(Formatting.RED, Formatting.BOLD),
                 new TranslatableText("top-manhunt.announce.hunters_released.subtitle").formatted(Formatting.GOLD),
@@ -395,6 +409,30 @@ public class ManhuntManager {
         applyPostHandshakeState(player);
     }
 
+    public void onLateHunterAdded(ServerPlayerEntity player) {
+        if (player == null || !getStateMachine().getState().isActiveMatch()) {
+            return;
+        }
+        player.setCameraEntity(player);
+        player.setGameMode(GameMode.SURVIVAL);
+        ServerWorld overworld = server.getOverworld();
+        if (overworld != null && matchSpawnPos != null) {
+            player.teleport(overworld, matchSpawnPos.getX() + 0.5, matchSpawnPos.getY(), matchSpawnPos.getZ() + 0.5, player.yaw, player.pitch);
+        }
+        if (shouldFreezeNonHandshakePlayer(player)) {
+            freezePositions.put(player.getUuid(), new LockedPos(
+                    player.getServerWorld().getRegistryKey(),
+                    player.getX(),
+                    player.getY(),
+                    player.getZ()
+            ));
+            if (getStateMachine().getState() == MatchState.HEAD_START && getSettings().startHeadStartBlindHunters) {
+                player.addStatusEffect(new StatusEffectInstance(StatusEffects.BLINDNESS, 45, 0, false, false, false));
+            }
+        }
+        compassManager.onPlayerRespawn(server, this, player);
+    }
+
     private void applyPostHandshakeState(ServerPlayerEntity player) {
         MatchState state = getStateMachine().getState();
         UUID uuid = player.getUuid();
@@ -420,14 +458,26 @@ public class ManhuntManager {
                     player.getZ()
             ));
         }
+
+        if (compassManager.isEligibleForCompass(this, player)) {
+            if (team == ManhuntTeam.HUNTER && getSettings().compassGiveOnRelease && getSettings().compassBound) {
+                compassManager.giveCompassIfMissing(server, this, player);
+            } else if (team == ManhuntTeam.RUNNER && getSettings().compassRunnerTracker && getSettings().compassBound) {
+                compassManager.giveCompassIfMissing(server, this, player);
+            } else {
+                compassManager.updatePlayerCompass(server, this, player, false);
+            }
+        }
     }
 
     public void onPlayerDisconnect(ServerPlayerEntity player) {
         UUID uuid = player.getUuid();
         pendingResetConfirmations.remove(uuid);
         freezePositions.remove(uuid);
+        getCompassData().markOffline(uuid);
         handshakeManager.onPlayerDisconnect(uuid);
         spectatorManager.onPlayerDisconnect(uuid);
+        compassManager.onPlayerDisconnect(uuid);
     }
 
     public boolean shouldFreezePlayer(ServerPlayerEntity player) {
@@ -631,6 +681,8 @@ public class ManhuntManager {
                     new TranslatableText("top-manhunt.announce.respawn_invuln", Integer.valueOf(invulnSeconds))
                             .formatted(Formatting.AQUA));
         }
+
+        compassManager.onPlayerRespawn(server, this, newPlayer);
     }
 
     public void onDragonDied(EnderDragonEntity dragon, DamageSource source) {
@@ -671,6 +723,8 @@ public class ManhuntManager {
         freezePositions.clear();
         clearHunterBlindness();
         spectatorManager.detachAll(server);
+        compassManager.removeAllTrackers(server);
+        compassManager.clearTransientState();
 
         for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
             if (!handshakeManager.isPending(player.getUuid())) {
@@ -818,6 +872,9 @@ public class ManhuntManager {
 
         getTeams().clearRequests();
         getRuntimeData().initializeForStart(getTeams(), settings);
+        getCompassData().clearForReset();
+        compassManager.clearTransientState();
+        compassManager.removeAllTrackers(server);
         freezePositions.clear();
         lastDeathLocations.clear();
         spectatorManager.detachAll(server);
@@ -864,6 +921,7 @@ public class ManhuntManager {
             AnnouncementHelper.broadcastChat(server, new TranslatableText("top-manhunt.announce.head_start.started",
                     Integer.valueOf(settings.startHeadStartSeconds)).formatted(Formatting.YELLOW));
             refreshHeadStartEffects();
+            compassManager.giveCompassToRunnersIfEnabled(server, this);
         } else if (newState == MatchState.RUNNING) {
             onHuntersReleased();
         }
@@ -983,6 +1041,9 @@ public class ManhuntManager {
     public void resetMatch() {
         getStateMachine().reset();
         getRuntimeData().clearForReset();
+        getCompassData().clearForReset();
+        compassManager.clearTransientState();
+        compassManager.removeAllTrackers(server);
         freezePositions.clear();
         lastDeathLocations.clear();
         pendingResetConfirmations.clear();

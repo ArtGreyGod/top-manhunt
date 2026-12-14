@@ -2,8 +2,11 @@ package com.artgreygod.topmanhunt.mixin;
 
 import com.artgreygod.topmanhunt.server.ManhuntManager;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.item.ItemStack;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -52,6 +55,34 @@ public abstract class ServerPlayerEntityMixin {
         ManhuntManager manager = ManhuntManager.get(self.server);
         if (manager != null && manager.getSpectatorManager().shouldBlockCameraChange(manager, self, entity)) {
             ci.cancel();
+        }
+    }
+
+    @Inject(method = "dropItem(Lnet/minecraft/item/ItemStack;ZZ)Lnet/minecraft/entity/ItemEntity;", at = @At("HEAD"), cancellable = true)
+    private void topmanhunt$onDropItem(ItemStack stack, boolean throwRandomly, boolean retainOwnership,
+                                       CallbackInfoReturnable<ItemEntity> cir) {
+        ServerPlayerEntity self = (ServerPlayerEntity) (Object) this;
+        ManhuntManager manager = ManhuntManager.get(self.server);
+        if (manager != null && manager.getCompassManager().handleBoundDropPrevented(self, stack, manager)) {
+            cir.setReturnValue(null);
+        }
+    }
+
+    @Inject(method = "changeDimension", at = @At("HEAD"))
+    private void topmanhunt$onChangeDimensionStart(ServerWorld destination, CallbackInfoReturnable<Entity> cir) {
+        ServerPlayerEntity self = (ServerPlayerEntity) (Object) this;
+        ManhuntManager manager = ManhuntManager.get(self.server);
+        if (manager != null) {
+            manager.getCompassManager().recordDimensionChangeStart(self, manager);
+        }
+    }
+
+    @Inject(method = "changeDimension", at = @At("RETURN"))
+    private void topmanhunt$onChangeDimensionEnd(ServerWorld destination, CallbackInfoReturnable<Entity> cir) {
+        ServerPlayerEntity self = (ServerPlayerEntity) (Object) this;
+        ManhuntManager manager = ManhuntManager.get(self.server);
+        if (manager != null) {
+            manager.getCompassManager().recordDimensionChangeEnd(self, manager);
         }
     }
 }
