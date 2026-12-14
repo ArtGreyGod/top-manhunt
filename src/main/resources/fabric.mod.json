@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "top-manhunt",
+  "version": "${version}",
+  "name": "TOP Manhunt",
+  "description": "Customizable Minecraft 1.16.1 Fabric Manhunt mod with teams, lives, tracking compass, HUD, borders, and host controls.",
+  "authors": [
+    "ArtGreyGod"
+  ],
+  "license": "All Rights Reserved",
+  "icon": "assets/top-manhunt/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.artgreygod.topmanhunt.TopManhuntMod"
+    ],
+    "client": [
+      "com.artgreygod.topmanhunt.client.TopManhuntClientMod"
+    ]
+  },
+  "mixins": [
+    "top-manhunt.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.11.0",
+    "fabric": "*",
+    "minecraft": "1.16.1",
+    "java": ">=8"
+  }
+}
