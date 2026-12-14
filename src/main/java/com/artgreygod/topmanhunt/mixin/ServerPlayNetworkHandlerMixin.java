@@ -38,6 +38,11 @@ public abstract class ServerPlayNetworkHandlerMixin {
         if (this.player == null) {
             return;
         }
+        // Vanilla re-queues this packet onto the server thread; only act there so we never touch
+        // player state from the network thread.
+        if (!this.player.server.isOnThread()) {
+            return;
+        }
         ManhuntManager manager = ManhuntManager.get(this.player.server);
         if (manager == null || !manager.shouldFreezePlayer(this.player)) {
             return;
@@ -53,6 +58,12 @@ public abstract class ServerPlayNetworkHandlerMixin {
         double dy = targetY - locked[1];
         double dz = targetZ - locked[2];
         if ((dx * dx + dy * dy + dz * dz) > 0.0025) {
+            // The client already moved itself locally (client-side prediction), so just ignoring the
+            // packet would let frozen players keep walking on their own screen. Snap them back to the
+            // locked spot, keeping the rotation they sent so they can still look around.
+            float yaw = packet.getYaw(this.player.yaw);
+            float pitch = packet.getPitch(this.player.pitch);
+            ((ServerPlayNetworkHandler) (Object) this).requestTeleport(locked[0], locked[1], locked[2], yaw, pitch);
             ci.cancel();
         }
     }
