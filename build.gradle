@@ -13,6 +13,14 @@ repositories {
     mavenCentral()
 }
 
+sourceSets {
+    // A separate mod that plays through a match on a server in CI. It isn't in the released jar.
+    smokeTest {
+        compileClasspath += main.compileClasspath + main.output
+        runtimeClasspath += main.runtimeClasspath + main.output
+    }
+}
+
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
@@ -29,9 +37,8 @@ loom {
             server()
             ideConfigGenerated = true
             programArg '--nogui'
-            def smokeProp = System.getProperty('top-manhunt.ciSmokeTest')
-            if (smokeProp != null) {
-                vmArg "-Dtop-manhunt.ciSmokeTest=${smokeProp}"
+            if (Boolean.getBoolean('top-manhunt.ciSmokeTest')) {
+                source(sourceSets.smokeTest)
             }
         }
         client {
