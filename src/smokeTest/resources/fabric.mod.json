@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "top-manhunt-smoke-test",
+  "version": "1.0.0",
+  "name": "TOP Manhunt Smoke Test",
+  "environment": "server",
+  "entrypoints": {
+    "main": [
+      "com.artgreygod.topmanhunt.smoketest.SmokeTestMod"
+    ]
+  },
+  "depends": {
+    "top-manhunt": "*"
+  }
+}
