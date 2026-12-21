@@ -90,6 +90,7 @@ public final class SettingsLayout {
                     "compass.runnerTracker"),
             new Section("hud", Page.TRACKING,
                     "hud.allowTracker",
+                    "hud.allowTeammateCompass",
                     "hud.allowDistance",
                     "hud.allowDimension",
                     "hud.allowTimer",

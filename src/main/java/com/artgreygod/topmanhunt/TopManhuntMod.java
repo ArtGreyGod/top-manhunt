@@ -39,7 +39,7 @@ import java.util.Optional;
 
 public class TopManhuntMod implements ModInitializer {
     public static final String MOD_ID = "top-manhunt";
-    public static final int PROTOCOL_VERSION = 2;
+    public static final int PROTOCOL_VERSION = 3;
     public static final Logger LOGGER = LogManager.getLogger(MOD_ID);
 
     public static String getModVersion() {
@@ -89,7 +89,7 @@ public class TopManhuntMod implements ModInitializer {
                 if (player instanceof ServerPlayerEntity) {
                     ServerPlayerEntity sp = (ServerPlayerEntity) player;
                     ManhuntManager manager = ManhuntManager.get(sp.server);
-                    if (manager != null && manager.shouldFreezePlayer(sp)) {
+                    if (manager != null && manager.shouldBlockInteraction(sp)) {
                         return ActionResult.FAIL;
                     }
                 }
@@ -103,7 +103,7 @@ public class TopManhuntMod implements ModInitializer {
                 if (player instanceof ServerPlayerEntity) {
                     ServerPlayerEntity sp = (ServerPlayerEntity) player;
                     ManhuntManager manager = ManhuntManager.get(sp.server);
-                    if (manager != null && manager.shouldFreezePlayer(sp)) {
+                    if (manager != null && manager.shouldBlockInteraction(sp)) {
                         return false;
                     }
                 }
@@ -122,7 +122,7 @@ public class TopManhuntMod implements ModInitializer {
                             manager.getSpectatorManager().cycleTarget(sp.server, manager, sp, 1);
                             return ActionResult.FAIL;
                         }
-                        if (manager.shouldFreezePlayer(sp)) {
+                        if (manager.shouldBlockInteraction(sp)) {
                             return ActionResult.FAIL;
                         }
                     }
@@ -139,7 +139,7 @@ public class TopManhuntMod implements ModInitializer {
                     ServerPlayerEntity sp = (ServerPlayerEntity) player;
                     ManhuntManager manager = ManhuntManager.get(sp.server);
                     if (manager != null) {
-                        if (manager.shouldFreezePlayer(sp)) {
+                        if (manager.shouldBlockInteraction(sp)) {
                             return TypedActionResult.fail(stack);
                         }
                         if (CompassManager.isTrackerCompass(stack)
@@ -163,7 +163,7 @@ public class TopManhuntMod implements ModInitializer {
                             manager.getSpectatorManager().cycleTarget(sp.server, manager, sp, 1);
                             return ActionResult.FAIL;
                         }
-                        if (manager.shouldFreezePlayer(sp)) {
+                        if (manager.shouldBlockInteraction(sp)) {
                             return ActionResult.FAIL;
                         }
                         ItemStack held = sp.getStackInHand(hand);
@@ -190,7 +190,7 @@ public class TopManhuntMod implements ModInitializer {
                             manager.getSpectatorManager().cycleTarget(sp.server, manager, sp, -1);
                             return ActionResult.FAIL;
                         }
-                        if (manager.shouldFreezePlayer(sp)) {
+                        if (manager.shouldBlockInteraction(sp)) {
                             return ActionResult.FAIL;
                         }
                         manager.onPlayerAttackEntity(sp);

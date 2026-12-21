@@ -160,6 +160,10 @@ public class ManhuntHudRenderer implements HudRenderCallback {
         boolean showRunners;
         boolean showLives;
         boolean showHunters;
+        /** Width of the teammate locator column (arrow + distance), 0 when no teammate is located. */
+        int locatorWidth;
+        /** Width of the lives column at the right edge of runner rows. */
+        int livesColumnWidth;
 
         String timerText = "";
         String timerSuffix = "";
@@ -188,7 +192,11 @@ public class ManhuntHudRenderer implements HudRenderCallback {
             p.showTracker = hud.allowTracker && hud.trackerActive && cfg.showTracker;
             p.showLives = hud.allowLivesPanel && cfg.showLivesPanel;
             boolean showTeams = hud.allowTeamList && cfg.showTeamList;
-            p.showRunners = !hud.runners.isEmpty() && (p.showLives || showTeams);
+            boolean anyLocated = false;
+            for (HudSyncData.RunnerHudEntry r : hud.runners) {
+                anyLocated |= r.located;
+            }
+            p.showRunners = !hud.runners.isEmpty() && (p.showLives || showTeams || anyLocated);
             p.showHunters = showTeams && !hud.hunters.isEmpty();
             if (!p.showHeader && !p.showTracker && !p.showRunners && !p.showHunters) {
                 return null;
@@ -231,7 +239,12 @@ public class ManhuntHudRenderer implements HudRenderCallback {
                 h += (first ? 0 : 5) + LINE + hud.runners.size() * ROW;
                 w = Math.max(w, PAD * 2 + sectionHeaderWidth(tr, "top-manhunt.hud.runners", aliveCountText()));
                 for (HudSyncData.RunnerHudEntry r : hud.runners) {
-                    w = Math.max(w, PAD * 2 + 12 + tr.getWidth(r.name) + 8 + livesWidth(tr, r));
+                    locatorWidth = Math.max(locatorWidth, locatorWidth(tr, r));
+                    livesColumnWidth = Math.max(livesColumnWidth, livesWidth(tr, r));
+                }
+                int locatorGap = locatorWidth > 0 && livesColumnWidth > 0 ? 6 : 0;
+                for (HudSyncData.RunnerHudEntry r : hud.runners) {
+                    w = Math.max(w, PAD * 2 + 12 + tr.getWidth(r.name) + 8 + locatorWidth + locatorGap + livesColumnWidth);
                 }
                 first = false;
             }
@@ -305,6 +318,21 @@ public class ManhuntHudRenderer implements HudRenderCallback {
             return tr.getWidth(GuiText.tr(key)) + 10 + tr.getWidth(right);
         }
 
+        private static int locatorWidth(TextRenderer tr, HudSyncData.RunnerHudEntry r) {
+            if (!r.located) {
+                return 0;
+            }
+            return 11 + tr.getWidth(locatorText(r));
+        }
+
+        private static String locatorText(HudSyncData.RunnerHudEntry r) {
+            if (!r.hasBearing) {
+                String dim = GuiText.dimensionLabel(r.otherDimension);
+                return dim.isEmpty() ? GuiText.tr("top-manhunt.hud.tracker.other_dimension") : dim;
+            }
+            return r.distanceBlocks >= 0 ? GuiText.distance(r.distanceBlocks) : "";
+        }
+
         private int livesWidth(TextRenderer tr, HudSyncData.RunnerHudEntry r) {
             if (r.eliminated) {
                 return tr.getWidth(GuiText.tr("top-manhunt.hud.out"));
@@ -354,7 +382,7 @@ public class ManhuntHudRenderer implements HudRenderCallback {
                 y = divider(m, left, right, y, first);
                 y = sectionHeader(m, tr, left, right, y, GuiText.tr("top-manhunt.hud.runners"), UiDraw.RUNNER, aliveCountText());
                 for (HudSyncData.RunnerHudEntry r : hud.runners) {
-                    renderRunnerRow(m, tr, left, right, y, r);
+                    renderRunnerRow(m, tr, left, right, y, r, playerYaw);
                     y += ROW;
                 }
                 first = false;
@@ -432,12 +460,17 @@ public class ManhuntHudRenderer implements HudRenderCallback {
             }
         }
 
-        private void renderRunnerRow(MatrixStack m, TextRenderer tr, int left, int right, int y, HudSyncData.RunnerHudEntry r) {
+        private void renderRunnerRow(MatrixStack m, TextRenderer tr, int left, int right, int y,
+                                     HudSyncData.RunnerHudEntry r, float playerYaw) {
             boolean dimmed = r.eliminated || r.offline;
             UiDraw.face(m, r.name, left, y, 8, dimmed);
             int nameColor = r.eliminated ? UiDraw.DIM
                     : (r.offline ? UiDraw.MUTED : (r.name.equals(selfName) ? UiDraw.ACCENT : UiDraw.TEXT));
             tr.drawWithShadow(m, r.name, left + 12, y, nameColor);
+            if (r.located) {
+                int gap = livesColumnWidth > 0 ? 6 : 0;
+                renderLocator(m, tr, right - livesColumnWidth - gap - locatorWidth, y, r, playerYaw);
+            }
             if (r.eliminated) {
                 int nw = tr.getWidth(r.name);
                 UiDraw.fill(m, left + 11, y + 4, left + 13 + nw, y + 5, UiDraw.withAlpha(UiDraw.DIM, 0.9f));
@@ -461,6 +494,21 @@ public class ManhuntHudRenderer implements HudRenderCallback {
                 String off = GuiText.tr("top-manhunt.hud.offline");
                 tr.drawWithShadow(m, off, right - tr.getWidth(off), y, UiDraw.WARN);
             }
+        }
+    }
+
+    /** A teammate's direction (arrow relative to where you face) and distance, or the dimension they're in. */
+    private static void renderLocator(MatrixStack m, TextRenderer tr, int x, int y,
+                                      HudSyncData.RunnerHudEntry r, float playerYaw) {
+        float cx = x + 4.0f;
+        float cy = y + 3.5f;
+        if (r.hasBearing) {
+            float rel = HudMath.computeRelativeArrowAngle(r.bearingDegrees, playerYaw);
+            UiDraw.needle(m, cx, cy, 4.5f, 2.2f, rel, UiDraw.RUNNER);
+            tr.drawWithShadow(m, Panel.locatorText(r), x + 11, y, UiDraw.MUTED);
+        } else {
+            UiDraw.disc(m, cx, cy, 1.8f, UiDraw.PORTAL, 10);
+            tr.drawWithShadow(m, Panel.locatorText(r), x + 11, y, UiDraw.PORTAL);
         }
     }
 

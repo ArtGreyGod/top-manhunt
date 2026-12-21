@@ -17,7 +17,7 @@ public abstract class HungerManagerMixin {
         if (player instanceof ServerPlayerEntity) {
             ServerPlayerEntity sp = (ServerPlayerEntity) player;
             ManhuntManager manager = ManhuntManager.get(sp.server);
-            if (manager != null && manager.getStateMachine().getState() == MatchState.PAUSED) {
+            if (manager != null && (manager.getStateMachine().getState() == MatchState.PAUSED || manager.isLobbyProtected(sp))) {
                 ci.cancel();
             }
         }

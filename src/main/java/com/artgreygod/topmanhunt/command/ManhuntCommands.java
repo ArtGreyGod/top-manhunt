@@ -18,6 +18,7 @@ import com.artgreygod.topmanhunt.server.SyncPacketBuilder;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.LongArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
@@ -193,6 +194,28 @@ public final class ManhuntCommands {
                                         return executeReset(ctx.getSource(), true);
                                     }
                                 })))
+                .then(CommandManager.literal("newworld")
+                        .executes(new com.mojang.brigadier.Command<ServerCommandSource>() {
+                            @Override
+                            public int run(CommandContext<ServerCommandSource> ctx) {
+                                return executeNewWorld(ctx.getSource(), false, null);
+                            }
+                        })
+                        .then(CommandManager.literal("confirm")
+                                .executes(new com.mojang.brigadier.Command<ServerCommandSource>() {
+                                    @Override
+                                    public int run(CommandContext<ServerCommandSource> ctx) {
+                                        return executeNewWorld(ctx.getSource(), true, null);
+                                    }
+                                })
+                                .then(CommandManager.argument("seed", LongArgumentType.longArg())
+                                        .executes(new com.mojang.brigadier.Command<ServerCommandSource>() {
+                                            @Override
+                                            public int run(CommandContext<ServerCommandSource> ctx) {
+                                                return executeNewWorld(ctx.getSource(), true,
+                                                        Long.valueOf(LongArgumentType.getLong(ctx, "seed")));
+                                            }
+                                        }))))
                 .then(buildTeamBranch())
                 .then(buildCohostBranch())
                 .then(buildHostBranch())
@@ -649,6 +672,28 @@ public final class ManhuntCommands {
         }
         manager.resetMatch();
         source.sendFeedback(new TranslatableText("top-manhunt.command.reset.success"), true);
+        return 1;
+    }
+
+    private static int executeNewWorld(ServerCommandSource source, boolean confirmed, Long seed) {
+        ManhuntManager manager = requireManager(source);
+        if (manager == null) {
+            return 0;
+        }
+        if (!manager.isMainHost(source)) {
+            source.sendError(new TranslatableText("top-manhunt.error.main_host_only"));
+            return 0;
+        }
+        if (!confirmed) {
+            source.sendError(new TranslatableText("top-manhunt.command.newworld.confirm_required"));
+            return 0;
+        }
+        String error = manager.requestWorldRegeneration(seed, source.getName());
+        if (error != null) {
+            source.sendError(new TranslatableText(error));
+            return 0;
+        }
+        source.sendFeedback(new TranslatableText("top-manhunt.command.newworld.success"), true);
         return 1;
     }
 

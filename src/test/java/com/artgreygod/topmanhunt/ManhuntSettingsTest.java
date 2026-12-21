@@ -13,7 +13,7 @@ class ManhuntSettingsTest {
     @Test
     void registryCoversAllSpecSettingsAndDefaults() {
         ManhuntSettings settings = new ManhuntSettings();
-        assertEquals(57, SettingsRegistry.getAllKeys().size());
+        assertEquals(58, SettingsRegistry.getAllKeys().size());
         assertEquals(3, settings.livesRunner);
         assertEquals(10, settings.startCountdownSeconds);
         assertEquals(30, settings.startHeadStartSeconds);

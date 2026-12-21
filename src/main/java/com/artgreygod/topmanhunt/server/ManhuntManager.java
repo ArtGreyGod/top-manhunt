@@ -47,6 +47,7 @@ import net.minecraft.util.registry.RegistryKey;
 import net.minecraft.world.GameMode;
 import net.minecraft.world.GameRules;
 import net.minecraft.world.World;
+import net.minecraft.util.WorldSavePath;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -172,6 +173,12 @@ public class ManhuntManager {
     private BlockPos preMatchOverworldSpawn;
     private String lastResumeActor = "";
     private long serverTick = 0L;
+    /** Seed for the world that replaces this one when the server stops; null when no regeneration is pending. */
+    private Long regenSeed = null;
+    /** Server tick at which players are disconnected and the server stops for regeneration; -1 when idle. */
+    private long regenStopAtTick = -1L;
+    private boolean regenOnStop = false;
+    private static final long REGEN_WARNING_TICKS = 5L * 20L;
 
     private ManhuntManager(MinecraftServer server, ServerConfig serverConfig, PresetManager presetManager, ManhuntWorldData worldData) {
         this.server = server;
@@ -215,7 +222,68 @@ public class ManhuntManager {
     }
 
     public static void onServerStopped(MinecraftServer server) {
-        INSTANCES.remove(server);
+        ManhuntManager manager = INSTANCES.remove(server);
+        if (manager != null && manager.regenOnStop && manager.regenSeed != null) {
+            long seed = manager.regenSeed.longValue();
+            Path worldDir = server.getSavePath(WorldSavePath.ROOT);
+            TopManhuntMod.LOGGER.info("Generating a new world in {} with seed {}", worldDir, Long.valueOf(seed));
+            WorldRegenerator.Result result = WorldRegenerator.regenerate(worldDir, seed);
+            TopManhuntMod.LOGGER.info("Deleted from the old world: {}", result.deleted);
+            for (String error : result.errors) {
+                TopManhuntMod.LOGGER.error("New world: {}", error);
+            }
+            if (result.seedWritten) {
+                TopManhuntMod.LOGGER.info("New world ready. Start the server again to play on seed {}.", Long.valueOf(seed));
+            }
+        }
+    }
+
+    public boolean isWorldRegenerationPending() {
+        return regenSeed != null;
+    }
+
+    /**
+     * Schedules a fresh world: after a short warning everyone is disconnected and the server stops; while it
+     * shuts down the old world is deleted and level.dat gets the new seed. The next start generates it.
+     * Returns an error lang key, or null on success.
+     */
+    public String requestWorldRegeneration(Long seed, String actorName) {
+        if (regenSeed != null) {
+            return "top-manhunt.regen.error.pending";
+        }
+        if (getStateMachine().getState().isActiveMatch()) {
+            return "top-manhunt.regen.error.active_match";
+        }
+        if (getStateMachine().getState() != MatchState.LOBBY) {
+            resetMatch();
+        }
+        regenSeed = Long.valueOf(seed != null ? seed.longValue() : new Random().nextLong());
+        regenStopAtTick = serverTick + REGEN_WARNING_TICKS;
+        String by = (actorName == null || actorName.trim().isEmpty()) ? "Host" : actorName;
+        AnnouncementHelper.broadcastTitle(server,
+                new TranslatableText("top-manhunt.regen.title").formatted(Formatting.GOLD, Formatting.BOLD),
+                new TranslatableText("top-manhunt.regen.subtitle", Long.valueOf(REGEN_WARNING_TICKS / 20L)).formatted(Formatting.GRAY),
+                5, (int) REGEN_WARNING_TICKS, 10);
+        AnnouncementHelper.broadcastChat(server,
+                new TranslatableText("top-manhunt.regen.chat", by, Long.valueOf(REGEN_WARNING_TICKS / 20L)).formatted(Formatting.GOLD));
+        AnnouncementHelper.broadcastSound(server, SoundEvents.BLOCK_NOTE_BLOCK_PLING, 0.8f, 0.7f);
+        TopManhuntMod.LOGGER.info("{} requested a new world (seed {})", by, regenSeed);
+        saveWorldData();
+        return null;
+    }
+
+    private void tickWorldRegeneration() {
+        if (regenStopAtTick < 0L || serverTick < regenStopAtTick) {
+            return;
+        }
+        regenStopAtTick = -1L;
+        regenOnStop = true;
+        saveWorldData();
+        Text kick = new TranslatableText("top-manhunt.regen.kick");
+        for (ServerPlayerEntity player : new ArrayList<ServerPlayerEntity>(server.getPlayerManager().getPlayerList())) {
+            player.networkHandler.disconnect(kick);
+        }
+        server.stop(false);
     }
 
     public static ManhuntManager get(MinecraftServer server) {
@@ -292,6 +360,7 @@ public class ManhuntManager {
 
     public void tick() {
         serverTick++;
+        tickWorldRegeneration();
         handshakeManager.tick(server, serverTick);
 
         MatchStateMachine sm = getStateMachine();
@@ -743,6 +812,25 @@ public class ManhuntManager {
         return pos;
     }
 
+    /** Frozen players and players in the lobby can't touch the world. */
+    public boolean shouldBlockInteraction(ServerPlayerEntity player) {
+        return shouldFreezePlayer(player) || isLobbyProtected(player);
+    }
+
+    /** True between matches (lobby, or after a match ended): nobody can be hurt and the world is read-only. */
+    public boolean isBetweenMatches() {
+        MatchState state = getStateMachine().getState();
+        return state == MatchState.LOBBY || state == MatchState.ENDED;
+    }
+
+    /**
+     * Between matches, players can't break, place, use or attack anything, pick up or drop items, or be
+     * hurt or targeted by mobs. Creative-mode players are exempt so a host can still build a lobby.
+     */
+    public boolean isLobbyProtected(ServerPlayerEntity player) {
+        return player != null && isBetweenMatches() && !player.isCreative();
+    }
+
     public boolean isPlayerInvulnerable(ServerPlayerEntity player) {
         if (player == null) {
             return false;
@@ -1078,6 +1166,9 @@ public class ManhuntManager {
     public StartMatchResult startMatchDetailed() {
         if (getStateMachine().getState() != MatchState.LOBBY) {
             return StartMatchResult.fail(new TranslatableText("top-manhunt.error.lobby_only"));
+        }
+        if (regenSeed != null) {
+            return StartMatchResult.fail(new TranslatableText("top-manhunt.regen.error.pending"));
         }
         if (!getTeams().hasMinimumTeams()) {
             return StartMatchResult.fail(new TranslatableText("top-manhunt.error.need_runner_and_hunter"));

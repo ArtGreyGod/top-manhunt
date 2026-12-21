@@ -68,6 +68,9 @@ public class GuiSyncData {
     public boolean canPauseResume = false;
     public boolean canReset = false;
     public boolean canEndMatch = false;
+    /** Main host only, between matches. */
+    public boolean canRegenerateWorld = false;
+    public boolean worldRegenPending = false;
 
     public String mainHostName = "(none)";
     public String pauseReason = "";

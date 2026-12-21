@@ -154,6 +154,64 @@ public class HudMathAndSyncTest {
     }
 
     @Test
+    void runnersSeeTeammateArrowsAndHuntersDoNot() {
+        ManhuntSettings settings = new ManhuntSettings();
+        TeamManager teams = new TeamManager();
+        UUID me = UUID.randomUUID();
+        UUID east = UUID.randomUUID();
+        UUID nether = UUID.randomUUID();
+        UUID hunter = UUID.randomUUID();
+        teams.setTeam(me, "Me", ManhuntTeam.RUNNER);
+        teams.setTeam(east, "East", ManhuntTeam.RUNNER);
+        teams.setTeam(nether, "Nether", ManhuntTeam.RUNNER);
+        teams.setTeam(hunter, "Hunter", ManhuntTeam.HUNTER);
+        MatchStateMachine sm = new MatchStateMachine();
+        sm.start(0, 0);
+        MatchRuntimeData rt = new MatchRuntimeData();
+        rt.initializeForStart(teams, settings);
+        Set<UUID> online = new LinkedHashSet<UUID>(Arrays.asList(me, east, nether, hunter));
+        java.util.Map<UUID, SyncPacketBuilder.Position> pos = new java.util.HashMap<UUID, SyncPacketBuilder.Position>();
+        pos.put(me, new SyncPacketBuilder.Position("minecraft:overworld", 0.0, 0.0));
+        pos.put(east, new SyncPacketBuilder.Position("minecraft:overworld", 300.0, 400.0));
+        pos.put(nether, new SyncPacketBuilder.Position("minecraft:the_nether", 10.0, 10.0));
+
+        HudSyncData hud = SyncPacketBuilder.buildHudSyncForTest(settings, teams, sm, rt, online, me, pos);
+        HudSyncData.RunnerHudEntry self = entry(hud, "Me");
+        HudSyncData.RunnerHudEntry eastEntry = entry(hud, "East");
+        HudSyncData.RunnerHudEntry netherEntry = entry(hud, "Nether");
+        assertFalse(self.located);
+        assertTrue(eastEntry.located);
+        assertTrue(eastEntry.hasBearing);
+        assertEquals(500, eastEntry.distanceBlocks);
+        assertEquals(HudMath.computeTargetYawDegrees(0.0, 0.0, 300.0, 400.0), eastEntry.bearingDegrees, 0.01f);
+        assertTrue(netherEntry.located);
+        assertFalse(netherEntry.hasBearing);
+        assertEquals("minecraft:the_nether", netherEntry.otherDimension);
+
+        // Hunters never receive runner positions, even if the server had them.
+        HudSyncData hunterHud = SyncPacketBuilder.buildHudSyncForTest(settings, teams, sm, rt, online, hunter, pos);
+        for (HudSyncData.RunnerHudEntry r : hunterHud.runners) {
+            assertFalse(r.located);
+            assertFalse(r.hasBearing);
+            assertEquals(-1, r.distanceBlocks);
+        }
+
+        // The host can turn it off.
+        settings.hudAllowTeammateCompass = false;
+        HudSyncData off = SyncPacketBuilder.buildHudSyncForTest(settings, teams, sm, rt, online, me, pos);
+        assertFalse(entry(off, "East").located);
+    }
+
+    private static HudSyncData.RunnerHudEntry entry(HudSyncData hud, String name) {
+        for (HudSyncData.RunnerHudEntry r : hud.runners) {
+            if (name.equals(r.name)) {
+                return r;
+            }
+        }
+        throw new AssertionError("no runner row for " + name);
+    }
+
+    @Test
     void guiSyncJsonRoundTripPreservesStrongholdRedaction() {
         GuiSyncData gui = new GuiSyncData();
         gui.role = "VIEWER";

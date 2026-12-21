@@ -406,6 +406,16 @@ public class ManhuntMainScreen extends Screen {
                         }
                     }, GuiText.tr("top-manhunt.gui.match.end.tooltip"));
         }
+        if (!active && data.canRegenerateWorld) {
+            boolean armed = confirmArmed("regen");
+            x = footerButton(x, y, GuiText.tr(data.worldRegenPending ? "top-manhunt.gui.match.regen_pending"
+                            : (armed ? "top-manhunt.gui.confirm" : "top-manhunt.gui.match.regen")),
+                    FlatButton.Style.DANGER, !data.worldRegenPending, () -> {
+                        if (confirmOrArm("regen")) {
+                            ClientNetworking.sendGuiAction("REGEN_WORLD", "", "", "");
+                        }
+                    }, GuiText.tr("top-manhunt.gui.match.regen.tooltip"));
+        }
         if (!lobby && data.canReset) {
             boolean armed = confirmArmed("reset");
             final boolean needsConfirm = active;
