@@ -47,7 +47,7 @@ public class TopManhuntMod implements ModInitializer {
         if (container.isPresent()) {
             return container.get().getMetadata().getVersion().getFriendlyString();
         }
-        return "0.2.3";
+        return "0.2.4";
     }
 
     @Override
