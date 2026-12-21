@@ -41,6 +41,19 @@ public final class SyncPacketBuilder {
     private SyncPacketBuilder() {
     }
 
+    /** Where a player is, for the runner teammate locator. */
+    public static final class Position {
+        final String dimension;
+        final double x;
+        final double z;
+
+        public Position(String dimension, double x, double z) {
+            this.dimension = dimension == null ? "" : dimension;
+            this.x = x;
+            this.z = z;
+        }
+    }
+
     public static HudSyncData buildHudSync(MinecraftServer server, ManhuntManager manager, ServerPlayerEntity recipient) {
         ManhuntSettings settings = manager.getSettings();
         TeamManager teams = manager.getTeams();
@@ -67,6 +80,18 @@ public final class SyncPacketBuilder {
         SoftBorderTracker.PlayerBorderState borderState =
                 manager.getWorldBorderManager().getSoftBorderTracker().getState(recipientId);
 
+        // Positions of online runners; only used (and only sent) when the recipient is a runner.
+        Map<UUID, Position> runnerPositions = new HashMap<UUID, Position>();
+        if (recipientTeam == ManhuntTeam.RUNNER) {
+            for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
+                if (teams.getTeam(p.getUuid()) == ManhuntTeam.RUNNER
+                        && !manager.getHandshakeManager().isPending(p.getUuid())) {
+                    runnerPositions.put(p.getUuid(), new Position(
+                            p.getServerWorld().getRegistryKey().getValue().toString(), p.getX(), p.getZ()));
+                }
+            }
+        }
+
         return buildHudSyncInternal(
                 settings,
                 teams,
@@ -81,7 +106,8 @@ public final class SyncPacketBuilder {
                 eligible,
                 recipient.getX(),
                 recipient.getZ(),
-                borderState
+                borderState,
+                runnerPositions
         );
     }
 
@@ -114,7 +140,36 @@ public final class SyncPacketBuilder {
                 trackerEligible,
                 playerX,
                 playerZ,
-                borderState
+                borderState,
+                null
+        );
+    }
+
+    public static HudSyncData buildHudSyncForTest(
+            ManhuntSettings settings,
+            TeamManager teams,
+            MatchStateMachine sm,
+            MatchRuntimeData rt,
+            Set<UUID> onlineUuids,
+            UUID recipientId,
+            Map<UUID, Position> runnerPositions
+    ) {
+        return buildHudSyncInternal(
+                settings,
+                teams,
+                sm,
+                rt,
+                null,
+                teams.getKnownNames(),
+                onlineUuids == null ? Collections.<UUID>emptySet() : onlineUuids,
+                recipientId,
+                teams.getTeam(recipientId),
+                null,
+                false,
+                0.0,
+                0.0,
+                null,
+                runnerPositions
         );
     }
 
@@ -132,7 +187,8 @@ public final class SyncPacketBuilder {
             boolean trackerEligible,
             double playerX,
             double playerZ,
-            SoftBorderTracker.PlayerBorderState borderState
+            SoftBorderTracker.PlayerBorderState borderState,
+            Map<UUID, Position> runnerPositions
     ) {
         HudSyncData data = new HudSyncData();
         MatchState state = sm.getState();
@@ -163,13 +219,25 @@ public final class SyncPacketBuilder {
         }
 
         boolean hideLives = !settings.hudAllowLivesPanel || data.livesHiddenForSelf;
-        if (settings.hudAllowLivesPanel || settings.hudAllowTeamList) {
+        MatchState effective = state == MatchState.PAUSED && sm.getPausedFromState() != null ? sm.getPausedFromState() : state;
+        Position self = runnerPositions == null ? null : runnerPositions.get(recipientId);
+        boolean locateTeammates = settings.hudAllowTeammateCompass
+                && recipientTeam == ManhuntTeam.RUNNER
+                && !rt.isEliminated(recipientId)
+                && (effective == MatchState.HEAD_START || effective == MatchState.RUNNING)
+                && self != null;
+        if (settings.hudAllowLivesPanel || settings.hudAllowTeamList || locateTeammates) {
             for (UUID runnerId : teams.getPlayersOnTeam(ManhuntTeam.RUNNER)) {
                 String name = resolveName(displayNames, teams, runnerId);
                 boolean eliminated = rt.isEliminated(runnerId);
                 boolean offline = state.isActiveMatch() && !eliminated && !onlineUuids.contains(runnerId);
                 int lives = (hideLives || !state.isActiveMatch()) ? -1 : rt.getLives(runnerId);
-                data.runners.add(new HudSyncData.RunnerHudEntry(name, lives, eliminated, offline));
+                HudSyncData.RunnerHudEntry entry = new HudSyncData.RunnerHudEntry(name, lives, eliminated, offline);
+                Position mate = runnerPositions == null ? null : runnerPositions.get(runnerId);
+                if (locateTeammates && !runnerId.equals(recipientId) && !eliminated && !offline && mate != null) {
+                    locateTeammate(entry, self, mate);
+                }
+                data.runners.add(entry);
             }
         }
 
@@ -223,6 +291,17 @@ public final class SyncPacketBuilder {
         return data;
     }
 
+    private static void locateTeammate(HudSyncData.RunnerHudEntry entry, Position self, Position mate) {
+        entry.located = true;
+        if (!self.dimension.equals(mate.dimension)) {
+            entry.otherDimension = mate.dimension;
+            return;
+        }
+        entry.hasBearing = true;
+        entry.bearingDegrees = HudMath.computeTargetYawDegrees(self.x, self.z, mate.x, mate.z);
+        entry.distanceBlocks = Math.max(0, (int) Math.round(Math.hypot(mate.x - self.x, mate.z - self.z)));
+    }
+
     public static GuiSyncData buildGuiSync(
             MinecraftServer server,
             ManhuntManager manager,
@@ -253,6 +332,8 @@ public final class SyncPacketBuilder {
         data.canPauseResume = perms.hasPermission(actor, com.artgreygod.topmanhunt.core.HostPermission.PAUSE_RESUME);
         data.canReset = perms.hasPermission(actor, com.artgreygod.topmanhunt.core.HostPermission.RESET);
         data.canEndMatch = data.isMainHost;
+        data.canRegenerateWorld = data.isMainHost;
+        data.worldRegenPending = manager.isWorldRegenerationPending();
 
         data.mainHostName = resolveMainHostDisplayName(server, manager);
         data.pauseReason = sm.getPauseReason();

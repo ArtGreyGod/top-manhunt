@@ -101,6 +101,9 @@ public class ManhuntSettings {
     @SerializedName("hud.allowTeamList")
     public boolean hudAllowTeamList = true;
 
+    @SerializedName("hud.allowTeammateCompass")
+    public boolean hudAllowTeammateCompass = true;
+
     @SerializedName("hud.allowTimer")
     public boolean hudAllowTimer = true;
 

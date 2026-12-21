@@ -242,6 +242,17 @@ public final class GuiActionHandler {
             return Outcome.ok("top-manhunt.gui.fb.match_ended");
         }
 
+        if ("REGEN_WORLD".equals(actionType)) {
+            if (!manager.isMainHost(source)) {
+                return Outcome.fail("top-manhunt.gui.fb.main_host_only.regen");
+            }
+            String error = manager.requestWorldRegeneration(null, actorName);
+            if (error != null) {
+                return Outcome.fail(error);
+            }
+            return Outcome.ok("top-manhunt.gui.fb.regen_started");
+        }
+
         if ("RESET".equals(actionType)) {
             if (!manager.hasPermission(source, HostPermission.RESET)) {
                 return Outcome.fail("top-manhunt.gui.fb.no_permission.reset");

@@ -271,6 +271,11 @@ public final class SettingsRegistry {
         }, new BooleanSetter() {
             @Override public void set(ManhuntSettings s, boolean v) { s.hudAllowTracker = v; }
         });
+        addBool("hud.allowTeammateCompass", false, new BooleanGetter() {
+            @Override public boolean get(ManhuntSettings s) { return s.hudAllowTeammateCompass; }
+        }, new BooleanSetter() {
+            @Override public void set(ManhuntSettings s, boolean v) { s.hudAllowTeammateCompass = v; }
+        });
         addBool("hud.allowDistance", false, new BooleanGetter() {
             @Override public boolean get(ManhuntSettings s) { return s.hudAllowDistance; }
         }, new BooleanSetter() {

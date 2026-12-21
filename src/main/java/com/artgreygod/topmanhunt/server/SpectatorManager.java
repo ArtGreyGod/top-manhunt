@@ -23,10 +23,19 @@ import java.util.UUID;
 
 public class SpectatorManager {
     private static final long CYCLE_DEBOUNCE_TICKS = 5L;
+    /**
+     * Ticks to wait after moving a spectator before pointing their camera at the target. The client
+     * ignores a camera packet for an entity it hasn't been sent yet, which happens right after a
+     * teleport or respawn (especially across dimensions).
+     */
+    private static final long CAMERA_SETTLE_TICKS = 10L;
 
     private final Map<UUID, UUID> spectatingTargets = new HashMap<UUID, UUID>();
     private final Map<UUID, Long> lastCycleTick = new HashMap<UUID, Long>();
     private final Set<UUID> internalCameraUpdates = new HashSet<UUID>();
+    /** Spectator -> tick at which their camera may be attached to the target. */
+    private final Map<UUID, Long> cameraSettleUntil = new HashMap<UUID, Long>();
+    private long ticks = 0L;
 
     public boolean isActiveMatchSpectator(ManhuntManager manager, ServerPlayerEntity player) {
         if (manager == null || player == null) {
@@ -79,6 +88,7 @@ public class SpectatorManager {
     }
 
     public void tick(MinecraftServer server, ManhuntManager manager) {
+        ticks++;
         if (!manager.getStateMachine().getState().isActiveMatch()) {
             return;
         }
@@ -95,6 +105,7 @@ public class SpectatorManager {
                 enforceLockedCamera(player, livingRunners);
             } else {
                 spectatingTargets.remove(player.getUuid());
+                cameraSettleUntil.remove(player.getUuid());
             }
         }
     }
@@ -103,6 +114,7 @@ public class SpectatorManager {
         UUID specId = spectator.getUuid();
         if (livingRunners.isEmpty()) {
             spectatingTargets.remove(specId);
+            cameraSettleUntil.remove(specId);
             if (spectator.getCameraEntity() != spectator) {
                 setCameraInternally(spectator, spectator);
             }
@@ -120,7 +132,23 @@ public class SpectatorManager {
 
         if (spectator.getServerWorld() != target.getServerWorld()) {
             attachSpectatorToTarget(spectator, target);
-        } else if (spectator.getCameraEntity() != target) {
+            return;
+        }
+        Long settle = cameraSettleUntil.get(specId);
+        if (settle != null) {
+            if (ticks < settle.longValue()) {
+                return;
+            }
+            cameraSettleUntil.remove(specId);
+            if (spectator.getCameraEntity() == target) {
+                // Already set on the server; make sure the client has it too.
+                resyncCameraPacket(spectator);
+            } else {
+                setCameraInternally(spectator, target);
+            }
+            return;
+        }
+        if (spectator.getCameraEntity() != target) {
             setCameraInternally(spectator, target);
         }
     }
@@ -173,6 +201,7 @@ public class SpectatorManager {
                               SettingEnums.SpectatorMode newMode) {
         if (newMode == SettingEnums.SpectatorMode.FREE) {
             spectatingTargets.remove(spectator.getUuid());
+            cameraSettleUntil.remove(spectator.getUuid());
             setCameraInternally(spectator, spectator);
         } else if (isLockedSpectator(manager, spectator)) {
             enforceLockedCamera(spectator, getLivingOnlineRunners(server, manager));
@@ -210,6 +239,7 @@ public class SpectatorManager {
     public void detachAll(MinecraftServer server) {
         spectatingTargets.clear();
         lastCycleTick.clear();
+        cameraSettleUntil.clear();
         for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
             if (player.getCameraEntity() != player) {
                 setCameraInternally(player, player);
@@ -222,15 +252,31 @@ public class SpectatorManager {
             spectatingTargets.remove(uuid);
             lastCycleTick.remove(uuid);
             internalCameraUpdates.remove(uuid);
+            cameraSettleUntil.remove(uuid);
         }
     }
 
+    /**
+     * Moves the spectator to the target, then attaches the camera a few ticks later (see
+     * CAMERA_SETTLE_TICKS). teleport() first resets the camera to the spectator itself; that reset must
+     * go through (it is an internal update, not the player escaping the lock). If it were blocked, the
+     * server would think the camera is still on the target, never resend it, and the client would be left
+     * rendering from an entity in the world it just unloaded: a smeared, frozen view.
+     */
     private void attachSpectatorToTarget(ServerPlayerEntity spectator, ServerPlayerEntity target) {
         ServerWorld targetWorld = target.getServerWorld();
-        if (spectator.getServerWorld() != targetWorld || spectator.squaredDistanceTo(target) > 1024.0) {
-            spectator.teleport(targetWorld, target.getX(), target.getY(), target.getZ(), target.yaw, target.pitch);
+        UUID id = spectator.getUuid();
+        internalCameraUpdates.add(id);
+        try {
+            if (spectator.getServerWorld() != targetWorld || spectator.squaredDistanceTo(target) > 1024.0) {
+                spectator.teleport(targetWorld, target.getX(), target.getY(), target.getZ(), target.yaw, target.pitch);
+            } else if (spectator.getCameraEntity() != spectator) {
+                spectator.setCameraEntity(spectator);
+            }
+        } finally {
+            internalCameraUpdates.remove(id);
         }
-        setCameraInternally(spectator, target);
+        cameraSettleUntil.put(id, Long.valueOf(ticks + CAMERA_SETTLE_TICKS));
     }
 
     private void setCameraInternally(ServerPlayerEntity spectator, Entity entity) {

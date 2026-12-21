@@ -80,14 +80,16 @@ Use this when you want the server running without anyone playing on the host PC,
 ## Controls, GUI & HUD
 
 - Press **`M`** (rebindable under *Controls -> TOP Manhunt*) or run `/manhunt gui` to open the **TOP Manhunt** control panel. It has six tabs: **Teams**, **Rules**, **Tracking & HUD**, **World**, **Presets** and **Hosts**.
-  - **Main host & co-hosts** can edit settings (in the lobby), assign teams, accept join requests, manage presets and co-hosts, run the stronghold check, and control the match (**Start match**, **Pause/Resume**, **End match**, **Reset**). Destructive buttons ask you to click again to confirm.
+  - **Main host & co-hosts** can edit settings (in the lobby), assign teams, accept join requests, manage presets and co-hosts, run the stronghold check, and control the match (**Start match**, **Pause/Resume**, **End match**, **Reset**). Between matches the main host also gets **New world** (see below). Destructive buttons ask you to click again to confirm.
   - **Everyone else** sees a read-only view and can ask to join a team (**Ask to run** / **Ask to hunt**) while in the lobby.
   - Hover over any setting to see what it does, its allowed range, and the matching `/manhunt settings set` key. Settings that only matter for another option (e.g. `Center X` with a *Fixed* center) are hidden until they apply.
 - Press **HUD layout** to adjust your own HUD (saved per player in `config/top-manhunt-client.json`). Changes show live on screen:
   - Position: top right (default), top left, bottom left or bottom right
   - Size: `0.5×` – `2.0×`
   - Which elements to show (anything the host has turned off for everyone is greyed out)
-- The **HUD** shows the match timer and state, a tracking compass with distance and dimension, each runner's lives as hearts, and the team lists. Pause, countdown, head-start, time-limit and outside-border alerts appear as banners at the top of the screen (below any boss bar). In the top-right position the panel moves down out of the way of potion effect icons.
+- The **HUD** shows the match timer and state, a tracking compass with distance and dimension, each runner's lives as hearts, and the team lists. Runners also get a small arrow and distance next to every fellow runner, or the dimension they're in, so a spread-out team can regroup (host setting `hud.allowTeammateCompass`, on by default; hunters never receive these positions). Pause, countdown, head-start, time-limit and outside-border alerts appear as banners at the top of the screen (below any boss bar). In the top-right position the panel moves down out of the way of potion effect icons.
+- **Between matches** (in the lobby, and after a match ends) the world is read-only: nobody can break, place, use or attack anything, pick up or drop items, or get hurt; mobs ignore players and hunger is paused. Players in Creative mode are exempt so a host can still build a lobby. Falling into the void still kills you, so nobody falls forever.
+- **New world** (main host, between matches): disconnects everyone with a message after a 5-second warning and stops the server. While it shuts down, the mod deletes every dimension, all player data (inventories, advancements, stats) and the old dragon fight, and writes a new random seed into `level.dat`. Start the server again and it generates the new world and picks a new spawn. Teams, settings, hosts and presets are kept. On most server panels you have to press **Start** again unless auto-restart is on.
 - **Switch spectator camera** keybind (unbound by default, or `/manhunt spectate locked|free`) switches between locked runner-following and free camera when `spectator.allowSecondaryMode` is `true`.
 
 ### Screenshots
@@ -128,7 +130,8 @@ Presets you save (in the **Presets** tab or with `/manhunt preset save <name>`) 
 | `/mh pause` / `/mh resume` | `pauseResume` | Freezes players, hunger, containers, and timers / resumes with countdown |
 | `/mh end` | Main Host | Ends an active match early (no winner) |
 | `/mh reset [confirm]` | `reset` | Resets state and restores vanilla borders/spawn back to `LOBBY` |
-| `/mh settings list` / `get <key>` | Everyone | Inspects any of the 57 settings |
+| `/mh newworld confirm [seed]` | Main Host | Between matches: stops the server and replaces the world with a fresh one (random seed unless given) |
+| `/mh settings list` / `get <key>` | Everyone | Inspects any of the 58 settings |
 | `/mh settings set <key> <value>` | `changeSettings` | Updates a setting in `LOBBY` (`spectator.*`: Main Host only) |
 | `/mh preset list\|save\|load\|delete <name>` | `changeSettings` (`list`: all) | Manages cross-world presets |
 | `/mh border check` | Hosts | Checks Overworld/Nether border dimensions and stronghold distance |
@@ -142,7 +145,7 @@ Presets you save (in the **Presets** tab or with `/manhunt preset save <name>`) 
 - **Plain Fabric (Open to LAN or dedicated server):** the main target. Requires Fabric Loader `>= 0.11.0` and Fabric API `0.18.0+build.387-1.16.1`.
 - **SpeedrunPack Mods (`lithium`, `starlight`, `krypton`, `voyager`):**
   - TOP Manhunt doesn't use `@Overwrite`, so it never replaces a whole vanilla method.
-  - Server hooks are targeted `@Inject` callbacks in `ServerPlayerEntity`, `LivingEntity`, `PlayerEntity`, `PlayerManager`, `ScreenHandler`, `HungerManager`, `EnderDragonEntity`, `EnderDragonFight`, `CompassItem` and `ServerPlayNetworkHandler`. There is also one `@Redirect` of `WorldBorder#addListener` inside `MinecraftServer#createWorlds`, which lets the Overworld, Nether and End have separate borders.
+  - Server hooks are targeted `@Inject` callbacks in `ServerPlayerEntity`, `LivingEntity`, `PlayerEntity`, `MobEntity` (mobs ignore lobby players), `ItemEntity` (no lobby pickups), `PlayerManager`, `ScreenHandler`, `HungerManager`, `EnderDragonEntity`, `EnderDragonFight`, `CompassItem` and `ServerPlayNetworkHandler`. There is also one `@Redirect` of `WorldBorder#addListener` inside `MinecraftServer#createWorlds`, which lets the Overworld, Nether and End have separate borders.
   - Two accessor mixins read private fields: `HungerManager` (server, used when resetting players) and `BossBarHud` (client only, keeps HUD banners below boss bars).
   - Conflicts with these performance and networking mods should be unlikely, but they haven't been tested together. Do a test run with SpeedrunPack before an event.
 - **SpeedRunIGT:** the HUD panel defaults to the top-right corner (`hudCorner: TOP_RIGHT` in `config/top-manhunt-client.json`) so it doesn't cover a timer in the top left.

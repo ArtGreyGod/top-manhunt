@@ -48,7 +48,12 @@ public abstract class ServerPlayerEntityMixin {
     private void topmanhunt$onDamage(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
         ServerPlayerEntity self = (ServerPlayerEntity) (Object) this;
         ManhuntManager manager = ManhuntManager.get(self.server);
-        if (manager != null && manager.isPlayerInvulnerable(self)) {
+        if (manager == null) {
+            return;
+        }
+        // Between matches nothing hurts, except the void (and /kill) so nobody falls forever.
+        if (manager.isPlayerInvulnerable(self)
+                || (manager.isLobbyProtected(self) && source != DamageSource.OUT_OF_WORLD)) {
             cir.setReturnValue(Boolean.FALSE);
         }
     }
@@ -69,6 +74,15 @@ public abstract class ServerPlayerEntityMixin {
         ManhuntManager manager = ManhuntManager.get(self.server);
         if (manager != null && manager.getCompassManager().handleBoundDropPrevented(self, stack, manager)) {
             cir.setReturnValue(null);
+        }
+        if (manager != null && manager.isLobbyProtected(self) && self.isAlive() && !stack.isEmpty()) {
+            // No dropping items in the lobby: put it back in the inventory. insertStack shrinks the stack,
+            // so if the inventory is full only the part that didn't fit is dropped.
+            self.inventory.insertStack(stack);
+            manager.getCompassManager().resyncInventoryAfterBlockedClick(self.currentScreenHandler, self);
+            if (stack.isEmpty()) {
+                cir.setReturnValue(null);
+            }
         }
     }
 

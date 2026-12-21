@@ -17,6 +17,13 @@ public class HudSyncData {
         public int lives = -1;
         public boolean eliminated = false;
         public boolean offline = false;
+        /** Teammate locator, only filled for a runner's fellow runners. */
+        public boolean located = false;
+        public boolean hasBearing = false;
+        public float bearingDegrees = 0.0f;
+        public int distanceBlocks = -1;
+        /** The teammate's dimension when it differs from yours, otherwise empty. */
+        public String otherDimension = "";
 
         public RunnerHudEntry() {
         }
